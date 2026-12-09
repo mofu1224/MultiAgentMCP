@@ -1,6 +1,6 @@
 // 非信頼JavaScriptの実行専用。モデルCLI自身の認証・通信の隔離とは別機能。
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
+import { acquireShared } from "./coordinator.mjs";
 import { runProcess, resolveCommand } from "./proc.mjs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -88,7 +88,7 @@ export class Sandbox {
       combined.throwIfAborted();
       if (this.coordinator) {
         this.coordinator.reserve(id); reserved = true;
-        while (!this.coordinator.tryAcquire(id)) await delay(50, undefined, { signal: combined });
+        await acquireShared(this.coordinator, id, combined);
       }
       combined.throwIfAborted();
       launched = true;
@@ -130,7 +130,7 @@ export class Sandbox {
         execution.throwIfAborted();
         if (this.coordinator) {
           this.coordinator.reserve(id); reserved = true;
-          while (!this.coordinator.tryAcquire(id)) await delay(50, undefined, { signal: execution });
+          await acquireShared(this.coordinator, id, execution);
         }
         const r = await runProcess({ command: this.command,
           args: mxcArgs(cwd, [executable, ...args], permission, deniedPaths), stdin: code,

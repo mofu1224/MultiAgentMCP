@@ -87,7 +87,7 @@ cd MultiAgentMCP
 | `run_brokered_agent` | 敵対的な子向けの認証・推論分離。毎推論で許可を再検証して受付数に数え（上限は任意設定）、操作は認証なしMXCだけで実行 |
 | `run_agents_parallel` | 複数件を並列実行 |
 | `start_agent` / `get_agent` / `list_agents` | 非同期開始・進捗・結果取得（`list_agents` は会話・常駐セッションも返す） |
-| `wait_agents` | 指定ジョブ（省略時は未読の非同期完了通知）の終了待ち。timeoutは最小値未満を補正、最大値超過は拒否 |
+| `wait_agents` | 指定ジョブ（省略時は未読の非同期完了通知）の終了待ち。timeoutは最小値未満を補正、最大値超過は拒否。指定なしで実行中のバックグラウンドジョブも未読通知も無ければ待たずに `idle: true` で戻る |
 | `send_agent_message` | 完了した会話へ追加入力。毎回モデル・Effort・権限を再検証 |
 | `cancel_agent` / `close_conversation` | 取消要求（停止確認まで枠を保持）／会話の終了（native会話は子プロセス終了を待つ） |
 | `sandbox_status` / `run_isolated_code` | 隔離環境の準備確認／使い捨てJavaScript実行 |

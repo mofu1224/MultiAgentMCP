@@ -5,8 +5,7 @@ import path from "node:path";
 import { loadAllowlist, allowedEntry } from "./allowlist.mjs";
 import Ajv from "ajv";
 import { CONTROL, runRequest, isolationError, effectivePermission } from "./control.mjs";
-import { Coordinator } from "./coordinator.mjs";
-import { setTimeout as delay } from "node:timers/promises";
+import { Coordinator, acquireShared } from "./coordinator.mjs";
 import { BrokeredAgent, protectedBrokerPaths, assertBrokeredScope } from "./brokered-agent.mjs";
 
 const ENV_DEPTH = "MAMCP_DEPTH", ENV_CHAIN = "MAMCP_CHAIN", ENV_ROOT = "MAMCP_ROOT_ID", ENV_PARENT = "MAMCP_PARENT_RUN";
@@ -205,7 +204,7 @@ export class Runner {
       await this.acquire(queueSignal);
       held = true;
       if (signal?.aborted) return cancelled();
-      while (!this.coordinator.tryAcquire(runId)) await delay(50, undefined, { signal: queueSignal });
+      await acquireShared(this.coordinator, runId, queueSignal);
       queueSignal.throwIfAborted();
       // 待機中の許可取消・一覧取得失敗を無視して起動しない。
       const v = await this.validate(req);
@@ -268,7 +267,8 @@ export class Runner {
       };
       this.log.append({ ...base, phase: "end", endedAt: new Date().toISOString(),
         ok: result.status === "succeeded", status: result.status, timedOut,
-        modelUsed: result.modelUsed, usage: result.usage, durationMs: result.durationMs });
+        modelUsed: result.modelUsed, ...(Array.isArray(res.modelsObserved) && res.modelsObserved.length && { modelsObserved: res.modelsObserved }),
+        usage: result.usage, durationMs: result.durationMs });
       return result;
     } catch (e) {
       if (signal?.aborted) return cancelled();
