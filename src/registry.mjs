@@ -13,15 +13,26 @@ export class Registry {
     this.log = log;
     this.providers = new Map();
     this.cache = new Map(); // providerId -> {at, models, error}
+    this.inflight = new Map(); // providerId -> 取得中のPromise（同時要求で一覧取得のCLIを重複起動しない）
+    this.forcedAt = new Map(); // providerId -> 未知モデルによる強制再取得の時刻
   }
 
   async init() {
     for (const [id, pc] of Object.entries(this.cfg.providers)) {
       if (pc.enabled === false) continue;
+      // 1件の設定・実装の不備でサーバー全体を起動不能にせず、そのプロバイダーだけを利用不可として報告する。
+      const broken = reason => this.providers.set(id, { id, type: pc.type, broken: reason });
+      if (!pc.module && !/^[A-Za-z0-9][\w-]*$/.test(String(pc.type))) { broken(`プロバイダー種別 ${pc.type} が不正です`); continue; }
       const file = pc.module ? path.resolve(ROOT, pc.module) : path.join(ROOT, "src", "providers", `${pc.type}.mjs`);
-      if (!existsSync(file)) { this.providers.set(id, { id, type: pc.type, broken: `プロバイダー種別 ${pc.type} の実装がありません` }); continue; }
-      const mod = await import(pathToFileURL(file).href);
-      this.providers.set(id, mod.default(id, pc));
+      if (!existsSync(file)) { broken(`プロバイダー種別 ${pc.type} の実装がありません`); continue; }
+      try {
+        const mod = await import(pathToFileURL(file).href);
+        if (typeof mod.default !== "function") throw new Error("default exportがプロバイダー生成関数ではありません");
+        const provider = mod.default(id, pc);
+        if (!provider || typeof provider.available !== "function" || typeof provider.listModels !== "function")
+          throw new Error("プロバイダー実装に必要なavailable/listModelsがありません");
+        this.providers.set(id, provider);
+      } catch (error) { broken(`プロバイダー ${id} を初期化できません: ${error.message}`); }
     }
   }
 
@@ -33,16 +44,15 @@ export class Registry {
   }
 
   async describeProviders() {
-    const out = [];
-    for (const p of this.providers.values()) {
-      if (p.broken) { out.push({ id: p.id, type: p.type, available: false, reason: p.broken }); continue; }
-      const a = await p.available().catch((e) => ({ ok: false, reason: e.message }));
+    // 各プロバイダーの確認は独立しているため並列に行う（順序は登録順のまま）。
+    return Promise.all([...this.providers.values()].map(async p => {
+      if (p.broken) return { id: p.id, type: p.type, available: false, reason: p.broken };
+      const a = await Promise.resolve().then(() => p.available()).catch((e) => ({ ok: false, reason: e.message }));
       const blocked = isolationError(p);
-      out.push({ id: p.id, type: p.type, description: p.description, available: a.ok,
+      return { id: p.id, type: p.type, description: p.description, available: a.ok,
         executionAvailable: a.ok && !blocked, executionBlockedReason: blocked,
-        reason: a.reason, capabilities: p.capabilities });
-    }
-    return out;
+        reason: a.reason, capabilities: p.capabilities };
+    }));
   }
 
   async models(providerId, { refresh = false } = {}) {
@@ -51,22 +61,41 @@ export class Registry {
     // 取得失敗は短時間だけ保持し、一時的な失敗で全実行を長時間止めない。
     const ttl = c?.error ? Math.min(ERROR_RETRY_MS, this.cfg.policy.modelCacheTtlMs) : this.cfg.policy.modelCacheTtlMs;
     if (!refresh && c && Date.now() - c.at < ttl) return c;
-    try {
-      const models = await p.listModels({ observed: this.log.observedModels(providerId) });
-      const entry = { at: Date.now(), models, error: null };
-      this.cache.set(providerId, entry);
-      return entry;
-    } catch (e) {
-      const entry = { at: Date.now(), models: c?.models || [], error: e.message, stale: !!c };
-      this.cache.set(providerId, entry);
-      return entry;
-    }
+    // 取得中なら同じ結果を共有する（並列実行の検証ごとに一覧取得プロセスを起動しない）。
+    const running = this.inflight.get(providerId);
+    if (running) return running;
+    const fetching = (async () => {
+      await null; // 同期例外でも登録前にfinallyが走らないよう、必ず一度非同期へ移る
+      try {
+        const listed = await p.listModels({ observed: this.log.observedModels(providerId) });
+        // 形の壊れた一覧で検証を内部例外にしない。配列でなければ取得失敗（以前の正常な一覧を保持）とし、
+        // idの無い個別の項目は選択できないため除く（1件の不備で全モデルを使えなくしない）。
+        if (!Array.isArray(listed)) throw new Error("モデル一覧の形式が不正です（配列が必要）");
+        const models = listed.filter(m => m && typeof m === "object" && typeof m.id === "string" && m.id);
+        const entry = { at: Date.now(), models, error: null };
+        this.cache.set(providerId, entry);
+        return entry;
+      } catch (e) {
+        const previous = this.cache.get(providerId);
+        const entry = { at: Date.now(), models: previous?.models || [], error: e.message, stale: !!previous };
+        this.cache.set(providerId, entry);
+        return entry;
+      } finally { if (this.inflight.get(providerId) === fetching) this.inflight.delete(providerId); }
+    })();
+    this.inflight.set(providerId, fetching);
+    return fetching;
   }
 
   async findModel(providerId, modelId) {
-    const { models, error } = await this.models(providerId);
+    const { models, error, at } = await this.models(providerId);
     let m = models.find((x) => x.id === modelId);
     if (!m) { // 改名・追加直後の可能性があるので一度だけ強制再取得
+      // 未知モデルの指定が続いても、取得直後・短時間内の再取得は繰り返さない。
+      const now = Date.now();
+      const fresh = !error && now - (at || 0) < ERROR_RETRY_MS;
+      const forcedRecently = now - (this.forcedAt.get(providerId) || 0) < ERROR_RETRY_MS;
+      if (fresh || forcedRecently) return { model: null, known: models.map((x) => x.id), error };
+      this.forcedAt.set(providerId, Date.now());
       const r = await this.models(providerId, { refresh: true });
       m = r.models.find((x) => x.id === modelId);
       return { model: m || null, known: r.models.map((x) => x.id), error: r.error };

@@ -41,17 +41,32 @@ export function awaitTurn(ended, { signal, interrupt, kill, graceMs = 5000 }) {
   });
 }
 
-/** 改行区切りJSONの読取り。壊れた行は無視せず呼出し側へ渡す。 */
+/**
+ * 改行区切りJSONの読取り。壊れた行は無視せず呼出し側へ渡す。
+ * 末尾に改行の無い最終行もストリーム終了時に渡す（結果行の取りこぼしでターンが終わらない状態を作らない）。
+ * 1チャンクに多数の行があっても残りを毎行コピーしない。行処理の例外でサーバー全体を落とさない。
+ */
 export function lineReader(stream, onLine) {
   let buffer = "";
   stream.setEncoding("utf8");
+  const emit = raw => {
+    const line = raw.trim();
+    if (!line) return;
+    try { onLine(line); }
+    catch (error) { process.stderr.write(`[multi-agent-mcp] 行の処理に失敗しました: ${error?.message || error}\n`); }
+  };
   stream.on("data", chunk => {
     buffer += chunk;
-    let index;
-    while ((index = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, index).trim();
-      buffer = buffer.slice(index + 1);
-      if (line) onLine(line);
+    let start = 0, index;
+    while ((index = buffer.indexOf("\n", start)) >= 0) {
+      emit(buffer.slice(start, index));
+      start = index + 1;
     }
+    if (start) buffer = buffer.slice(start);
+  });
+  stream.on("end", () => {
+    const rest = buffer;
+    buffer = "";
+    emit(rest);
   });
 }

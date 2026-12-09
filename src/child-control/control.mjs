@@ -209,7 +209,8 @@ export class ChildControl {
     } catch (error) { running = Promise.reject(error); }
     job.promise = Promise.resolve(running)
       .catch(error => ({ status: "failed", error: error.message, output: "" }))
-      .then(result => this.#finishTurn(agent, job, result, { prepared, input, history }));
+      .then(result => this.#finishTurn(agent, job, result, { prepared, input, history }))
+      .catch(error => this.#finishFailed(agent, job, error));
     return { jobId, conversationId: agent.id, status: job.status, mode: agent.mode };
   }
 
@@ -262,6 +263,8 @@ export class ChildControl {
   }
 
   #finishTurn(agent, job, result, { prepared, input, history }) {
+    if (!result || typeof result !== "object" || typeof result.status !== "string")
+      result = { status: "failed", error: "実行結果の形式が不正です", output: "" };
     job.result = { ...result, jobId: job.jobId, conversationId: agent.id, mode: agent.mode };
     job.status = result.status;
     if (agent.mode === "replay") {
@@ -289,13 +292,30 @@ export class ChildControl {
     if (job.notify) {
       try { this.mailboxes.enqueue(ROOT, [{ jobId: job.jobId, conversationId: agent.id, status: result.status }]); }
       catch { /* 終了処理中 */ }
-    }
+    } else this.mailboxes.poke(ROOT); // job_ids指定の待機者は通知の有無に関わらず終了で起こす
     agent.busy = false;
     agent.lastUsedAt = Date.now();
     agent.currentTurnId = null; // 以降に届く当該ターンの通知は遅延通知として捨てる
     agent.currentJobId = null;
     job.onProgress = undefined;
     job.membership.release();
+    return job.result;
+  }
+
+  /** 終了処理自体が失敗しても、ジョブを未完了・会話を実行中・終了待ちのままにしない（最後の保険）。 */
+  #finishFailed(agent, job, error) {
+    if (!job.result || typeof job.result.status !== "string" || job.status !== job.result.status) {
+      job.result = { status: "failed", error: `終了処理に失敗しました: ${error?.message || error}`, output: "",
+        jobId: job.jobId, conversationId: agent.id, mode: agent.mode };
+      job.status = "failed";
+    }
+    agent.busy = false;
+    agent.currentTurnId = null;
+    agent.currentJobId = null;
+    job.onProgress = undefined;
+    job.membership.release();
+    if (job.notify) { try { this.mailboxes.enqueue(ROOT, [{ jobId: job.jobId, conversationId: agent.id, status: job.status }]); } catch { /* 終了処理中 */ } }
+    else this.mailboxes.poke(ROOT);
     return job.result;
   }
 
@@ -354,19 +374,26 @@ export class ChildControl {
     const ids = job_ids?.length ? job_ids : null;
     ids?.forEach(id => this.require(id));
     const accept = notice => !ids || ids.includes(notice.jobId);
-    const ready = () => ids ? ids.some(id => this.jobs.get(id)?.result) : this.mailboxes.hasMail(ROOT, accept);
+    // 指定ジョブが会話の破棄等で消えた場合も終了扱いにし、期限まで待たない。
+    const ready = () => ids ? ids.some(id => { const job = this.jobs.get(id); return !job || job.result; })
+      : this.mailboxes.hasMail(ROOT, accept);
+    // 指定なしの待機で、終了通知を積むジョブが1件も動いていなければ待っても何も届かない。
+    const nothingPending = () => !ids && ![...this.jobs.values()].some(job => !job.result && job.notify);
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeout);
     const combined = signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal;
+    let idle = false;
     try {
-      while (!ready() && !combined.aborted && !this.runtime.closed)
+      while (!ready() && !combined.aborted && !this.runtime.closed) {
+        if (nothingPending()) { idle = true; break; }
         await this.mailboxes.changed(ROOT, { signal: combined });
+      }
     } finally { clearTimeout(timer); }
     const done = ready();
     const notices = this.mailboxes.take(ROOT, accept);
-    let message = done ? "待機が完了しました" : "待機がタイムアウトしました";
+    let message = done ? "待機が完了しました" : idle ? "実行中のバックグラウンドジョブと未読の終了通知がないため、待たずに戻りました" : "待機がタイムアウトしました";
     if (timeout_ms !== undefined && timeout_ms < timeout) message += `（要求timeout ${timeout_ms}msを最小値${timeout}msへ補正）`;
-    return { timedOut: !done, message, completed: notices,
+    return { timedOut: !done, ...(idle && !done && { idle: true }), message, completed: notices,
       ...(ids && { jobs: ids.map(id => ({ jobId: id, status: this.jobs.get(id)?.status ?? "not_found" })) }) };
   }
 
@@ -412,6 +439,7 @@ export class ChildControl {
     this.agents.delete(conversationId);
     for (const [id, job] of this.jobs) if (job.conversationId === conversationId) this.jobs.delete(id);
     this.mailboxes.take(ROOT, notice => notice.conversationId === conversationId);
+    this.mailboxes.poke(ROOT); // 破棄したジョブを待っている待機者を期限まで待たせない
     return { conversationId, closed: true, session,
       history: agent.mode === "native" ? "子プロセス内の会話をプロセス終了で破棄（ディスクへ保存しない設定）" : "メモリ内の履歴を破棄" };
   }
@@ -433,6 +461,9 @@ export class ChildControl {
     await Promise.allSettled([...this.jobs.values()].map(j => j.promise));
     await Promise.allSettled([...this.agents.values()].map(agent => this.#stopSession(agent, "shutdown")));
     await Promise.allSettled([...this.closingSessions]); // 自動解放中の子プロセスの終了も待つ
+    // 一時的な停止失敗（自動解放中の失敗を含む）は一度だけ再停止し、停止未確認の子を残しにくくする。
+    await Promise.allSettled([...this.agents.values()].filter(agent => agent.failedSession)
+      .map(agent => this.#stopSession(agent, "shutdown_retry")));
     this.mailboxes.close();
     return this.runtime.wait();
   }

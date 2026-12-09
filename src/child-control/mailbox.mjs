@@ -50,6 +50,12 @@ export class Mailboxes {
     });
   }
 
+  /** 受信を追加せずに待機者を起こす（通知対象外のジョブ終了・会話の破棄で待機条件を再評価させる）。 */
+  poke(agent) {
+    const box = this.#boxes.get(agent);
+    if (box) this.#notify(box);
+  }
+
   remove(agent) { this.#boxes.delete(agent); }
 
   close() {

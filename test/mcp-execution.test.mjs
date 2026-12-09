@@ -73,10 +73,12 @@ test("MCP経由で許可済み指定を実行し、許可取消・未指定を�
     });
     assert.equal(JSON.parse(notified.content[0].text).status, "succeeded");
     assert.deepEqual(progress, [], "進捗通知は既定で送らない");
-    await client.callTool({ name: "run_agent", arguments: { ...req, notify_progress: true } }, undefined, {
+    const withProgress = await client.callTool({ name: "run_agent", arguments: { ...req, notify_progress: true } }, undefined, {
       onprogress: event => progress.push(event),
     });
-    assert.ok(progress.some(p => p.message === "running"));
+    assert.equal(JSON.parse(withProgress.content[0].text).status, "succeeded");
+    // 応答の直前に送った通知も応答より先にクライアントへ届く（同じ読取りに入って捨てられない）
+    assert.deepEqual(progress.map(p => p.message), ["accepted", "waiting", "running", "succeeded"]);
     const parallelProgress = [];
     const parallelNotified = await client.callTool({ name: "run_agents_parallel", arguments: {
       runs: [{ ...req, notify_progress: true }, { ...req, notify_progress: true, include_details: true }],

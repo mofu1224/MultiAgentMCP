@@ -37,15 +37,35 @@ const server = new McpServer({ name: "multi-agent-mcp", version: VERSION }, {
 });
 const reply = (obj) => ({ content: [{ type: "text", text: JSON.stringify(obj, null, 2) }] });
 const fail = (msg) => ({ content: [{ type: "text", text: JSON.stringify({ error: msg }) }], isError: true });
-const safe = (fn) => async (args, extra) => { try { return await fn(args, extra); } catch (e) { return fail(e.message); } };
+// 要求ごとの進捗通知。応答より前に送った通知を書き出し終えてから応答する。
+// SDKのクライアントは通知を1マイクロタスク遅れて処理する一方で応答は即時に処理し、応答で進捗ハンドラを消すため、
+// 同じ読取りに通知と応答が入ると直前の通知が捨てられる。書出し完了と1回の待機で応答を後の読取りへ分ける。
+const notifiers = new WeakMap();
 const progress = extra => {
+  let notifier = notifiers.get(extra);
+  if (notifier) return notifier;
   let sequence = 0;
-  return event => {
-    if (extra?._meta?.progressToken !== undefined)
-      void extra.sendNotification({ method: "notifications/progress", params: {
-        progressToken: extra._meta.progressToken, progress: ++sequence, message: event.stage,
-      } }).catch(() => {});
+  const pending = new Set();
+  notifier = event => {
+    if (extra?._meta?.progressToken === undefined) return;
+    const sent = Promise.resolve().then(() => extra.sendNotification({ method: "notifications/progress", params: {
+      progressToken: extra._meta.progressToken, progress: ++sequence, message: event.stage,
+    } })).catch(() => {}).finally(() => pending.delete(sent));
+    pending.add(sent);
   };
+  notifier.flush = async () => {
+    if (!sequence) return;
+    while (pending.size) await Promise.allSettled([...pending]);
+    await new Promise(resolve => setTimeout(resolve, 5));
+  };
+  if (extra && typeof extra === "object") notifiers.set(extra, notifier);
+  return notifier;
+};
+const safe = (fn) => async (args, extra) => {
+  let response;
+  try { response = await fn(args, extra); } catch (e) { response = fail(e.message); }
+  if (extra && typeof extra === "object") await notifiers.get(extra)?.flush().catch(() => {});
+  return response;
 };
 
 server.registerTool("list_providers", {
@@ -65,7 +85,8 @@ server.registerTool("list_models", {
   const ids = provider ? [provider] : [...reg.providers.keys()];
   const al = loadAllowlist();
   const out = {};
-  for (const id of ids) {
+  // 一覧取得（CLI起動・API通信）はプロバイダーごとに独立しているため並列に行い、結果は指定順で返す。
+  const entries = await Promise.all(ids.map(async id => {
     try {
       const r = await reg.models(id, { refresh });
       const reviewed = new Set(al.providers?.[id]?.reviewed || []);
@@ -75,14 +96,15 @@ server.registerTool("list_models", {
         return { ...m, allowed: a.allowed, allowedEfforts, ...(!reviewed.has(m.id) && { unreviewed: true }) };
       });
       const newModels = models.filter((m) => m.unreviewed && !m.hidden).map((m) => m.id);
-      out[id] = {
+      return [id, {
         fetchedAt: new Date(r.at).toISOString(),
         ...(r.error && { error: r.error, stale: r.stale }),
         ...(newModels.length && { notice: `ユーザー未確認のモデルがあります: ${newModels.join(", ")}（許可はユーザーが select-models（Windowsは.cmd、macOSは.command）で行う）` }),
         models: models.filter((m) => (include_hidden || !m.hidden) && (include_disallowed || m.allowed)),
-      };
-    } catch (e) { out[id] = { error: e.message, models: [] }; }
-  }
+      }];
+    } catch (e) { return [id, { error: e.message, models: [] }]; }
+  }));
+  for (const [id, entry] of entries) out[id] = entry;
   return reply(out);
 }));
 
@@ -123,7 +145,7 @@ server.registerTool("send_agent_message", {
 }, safe(async args => reply(agents.start(args))));
 
 server.registerTool("wait_agents", {
-  description: "指定ジョブ（省略時は任意のジョブ）が終了するまで待つ。timeout_msは最小値未満を最小値へ補正し、最大値超過は拒否する。期限到達時はtimedOut=trueで戻る。終了通知（jobId/状態のみ）を返す",
+  description: "指定ジョブ（省略時は任意のジョブ）が終了するまで待つ。timeout_msは最小値未満を最小値へ補正し、最大値超過は拒否する。期限到達時はtimedOut=trueで戻る。job_ids省略時に実行中のバックグラウンドジョブも未読通知も無ければ待たずにidle=trueで戻る。終了通知（jobId/状態のみ）を返す",
   inputSchema: {
     job_ids: z.array(z.string().uuid()).max(20).optional(),
     timeout_ms: z.number().int().positive().optional(),
@@ -192,9 +214,23 @@ let closing = false;
 const shutdown = () => {
   if (closing) return;
   closing = true;
-  setTimeout(() => process.exit(0), 30000).unref(); // 停止処理が応答しない場合もサーバー自体は終了する
-  void Promise.allSettled([agents.shutdown(), sandbox.shutdown()]).finally(() => process.exit(0));
+  // 停止処理が応答しない場合もサーバー自体は終了する。残った子プロセスはproc.mjsのexit処理で強制終了する。
+  setTimeout(() => process.exit(), 30000).unref();
+  void Promise.allSettled([agents.shutdown(), sandbox.shutdown()])
+    .finally(() => { try { runner.coordinator.close(); } catch { /* 終了時 */ } process.exit(); });
 };
+// 想定外の例外で子プロセスを残したまま落ちない。stdoutはMCP通信専用のため、診断はstderrへ出す。
+const diagnose = (kind, error) => {
+  try { process.stderr.write(`[multi-agent-mcp] ${kind}: ${error?.stack || error}\n`); } catch { /* stderrも閉じている */ }
+};
+process.on("unhandledRejection", reason => diagnose("unhandledRejection", reason));
+process.on("uncaughtException", error => {
+  diagnose("uncaughtException", error);
+  process.exitCode = 1;
+  shutdown();
+});
+// ホストが先に終了してstdoutへ書けなくなった場合（EPIPE等）も停止処理へ進む。
+process.stdout.on("error", () => shutdown());
 process.on("SIGTERM", shutdown);
 process.on("SIGINT", shutdown);
 process.on("SIGHUP", shutdown);

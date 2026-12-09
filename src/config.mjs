@@ -30,17 +30,42 @@ const DEFAULTS = {
   dataDir: "data",
 };
 
+// JSON由来の "__proto__" 等で設定オブジェクトのプロトタイプを差し替えない。
+const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const isPlainObject = v => typeof v === "object" && v !== null && !Array.isArray(v);
+
 function merge(a, b) {
-  if (Array.isArray(b) || typeof b !== "object" || b === null) return b === undefined ? a : b;
-  const out = { ...a };
-  for (const [k, v] of Object.entries(b)) out[k] = k in (a || {}) ? merge(a[k], v) : v;
+  if (!isPlainObject(b)) return b === undefined ? a : b;
+  const out = isPlainObject(a) ? { ...a } : {};
+  for (const [k, v] of Object.entries(b)) {
+    if (UNSAFE_KEYS.has(k)) continue;
+    out[k] = isPlainObject(a) && Object.hasOwn(a, k) ? merge(a[k], v) : v;
+  }
   return out;
+}
+
+function readUserConfig(file) {
+  if (!existsSync(file)) return {};
+  let user;
+  try { user = JSON.parse(readFileSync(file, "utf8")); }
+  catch (error) { throw new Error(`設定ファイルを読み込めません（${file}）: ${error.message}`); }
+  if (!isPlainObject(user)) throw new Error(`設定ファイルの最上位はオブジェクトで指定してください（${file}）`);
+  return user;
 }
 
 export function loadConfig() {
   const file = process.env.MAMCP_CONFIG ? path.resolve(process.env.MAMCP_CONFIG) : path.join(ROOT, "config.json");
-  const user = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+  const user = readUserConfig(file);
   const cfg = merge(DEFAULTS, user);
+  if (!isPlainObject(cfg.policy)) throw new Error("policy はオブジェクトで指定してください");
+  if (!isPlainObject(cfg.providers)) throw new Error("providers はオブジェクトで指定してください");
+  for (const [id, pc] of Object.entries(cfg.providers)) {
+    if (!isPlainObject(pc)) throw new Error(`providers.${id} はオブジェクトで指定してください（無効化は {"enabled": false}）`);
+    if (pc.enabled !== false && pc.module === undefined && typeof pc.type !== "string")
+      throw new Error(`providers.${id}.type を指定してください`);
+  }
+  if (cfg.sandbox !== undefined && !isPlainObject(cfg.sandbox)) throw new Error("sandbox はオブジェクトで指定してください");
+  if (typeof cfg.dataDir !== "string" || !cfg.dataDir) throw new Error("dataDir はパス文字列で指定してください");
   if (cfg.policy.maxCallsPerRoot !== null && (!Number.isSafeInteger(cfg.policy.maxCallsPerRoot) || cfg.policy.maxCallsPerRoot < 1))
     throw new Error("policy.maxCallsPerRoot は null（上限なし）か正の整数で指定してください");
   for (const field of ["maxConcurrent", "maxDepth", "defaultTimeoutMs", "maxTimeoutMs", "maxPromptChars", "maxFileBytes", "modelCacheTtlMs", "maxLiveSessions", "maxRetainedJobs", "liveSessionIdleMs"]) {

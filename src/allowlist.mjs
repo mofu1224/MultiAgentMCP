@@ -7,9 +7,17 @@ import { ROOT } from "./config.mjs";
 
 export const ALLOWLIST_FILE = process.env.MAMCP_ALLOWLIST ? path.resolve(process.env.MAMCP_ALLOWLIST) : path.join(ROOT, "allowlist.json");
 
+/** 解析できない・形式が違う許可リストは許可なしと黙って読み替えず、場所を示して失敗する（実行は拒否される）。 */
 export function loadAllowlist() {
   if (!existsSync(ALLOWLIST_FILE)) return { providers: {} };
-  return JSON.parse(readFileSync(ALLOWLIST_FILE, "utf8"));
+  let data;
+  try { data = JSON.parse(readFileSync(ALLOWLIST_FILE, "utf8")); }
+  catch (error) { throw new Error(`許可リストを読み込めません（${ALLOWLIST_FILE}）: ${error.message}。select-modelsで保存し直してください`); }
+  if (!data || typeof data !== "object" || Array.isArray(data)
+      || (data.providers !== undefined && (!data.providers || typeof data.providers !== "object" || Array.isArray(data.providers))))
+    throw new Error(`許可リストの形式が不正です（${ALLOWLIST_FILE}）。select-modelsで保存し直してください`);
+  data.providers ??= {};
+  return data;
 }
 
 /** 実行中のサーバーが書きかけを読まないよう、一時ファイルへ書いてから置き換える。 */
