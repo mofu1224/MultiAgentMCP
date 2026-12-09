@@ -209,7 +209,8 @@ export class ChildControl {
     } catch (error) { running = Promise.reject(error); }
     job.promise = Promise.resolve(running)
       .catch(error => ({ status: "failed", error: error.message, output: "" }))
-      .then(result => this.#finishTurn(agent, job, result, { prepared, input, history }));
+      .then(result => this.#finishTurn(agent, job, result, { prepared, input, history }))
+      .catch(error => this.#finishFailed(agent, job, error));
     return { jobId, conversationId: agent.id, status: job.status, mode: agent.mode };
   }
 
@@ -262,6 +263,8 @@ export class ChildControl {
   }
 
   #finishTurn(agent, job, result, { prepared, input, history }) {
+    if (!result || typeof result !== "object" || typeof result.status !== "string")
+      result = { status: "failed", error: "実行結果の形式が不正です", output: "" };
     job.result = { ...result, jobId: job.jobId, conversationId: agent.id, mode: agent.mode };
     job.status = result.status;
     if (agent.mode === "replay") {
@@ -296,6 +299,23 @@ export class ChildControl {
     agent.currentJobId = null;
     job.onProgress = undefined;
     job.membership.release();
+    return job.result;
+  }
+
+  /** 終了処理自体が失敗しても、ジョブを未完了・会話を実行中・終了待ちのままにしない（最後の保険）。 */
+  #finishFailed(agent, job, error) {
+    if (!job.result || typeof job.result.status !== "string" || job.status !== job.result.status) {
+      job.result = { status: "failed", error: `終了処理に失敗しました: ${error?.message || error}`, output: "",
+        jobId: job.jobId, conversationId: agent.id, mode: agent.mode };
+      job.status = "failed";
+    }
+    agent.busy = false;
+    agent.currentTurnId = null;
+    agent.currentJobId = null;
+    job.onProgress = undefined;
+    job.membership.release();
+    if (job.notify) { try { this.mailboxes.enqueue(ROOT, [{ jobId: job.jobId, conversationId: agent.id, status: job.status }]); } catch { /* 終了処理中 */ } }
+    else this.mailboxes.poke(ROOT);
     return job.result;
   }
 
@@ -441,6 +461,9 @@ export class ChildControl {
     await Promise.allSettled([...this.jobs.values()].map(j => j.promise));
     await Promise.allSettled([...this.agents.values()].map(agent => this.#stopSession(agent, "shutdown")));
     await Promise.allSettled([...this.closingSessions]); // 自動解放中の子プロセスの終了も待つ
+    // 一時的な停止失敗（自動解放中の失敗を含む）は一度だけ再停止し、停止未確認の子を残しにくくする。
+    await Promise.allSettled([...this.agents.values()].filter(agent => agent.failedSession)
+      .map(agent => this.#stopSession(agent, "shutdown_retry")));
     this.mailboxes.close();
     return this.runtime.wait();
   }

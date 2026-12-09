@@ -19,7 +19,7 @@ function finish(turnId, status, extra = {}) {
 readline.createInterface({ input: process.stdin }).on("line", line => {
   const msg = JSON.parse(line);
   const { id, method, params } = msg;
-  if (method === "initialize") return out({ id, result: { userAgent: "fake" } });
+  if (method === "initialize") return process.env.FAKE_SILENT_INIT ? undefined : out({ id, result: { userAgent: "fake" } });
   if (method === "initialized") return;
   if (method === "thread/start") {
     thread = { id: "thread-1", ephemeral: params.ephemeral === true };

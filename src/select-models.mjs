@@ -77,6 +77,9 @@ for (const p of await reg.describeProviders()) {
   const { models, error } = await reg.models(p.id, { refresh: true });
   if (error) { console.log(`■ ${p.id}: 一覧取得失敗（許可設定を変更しません）: ${error}`); continue; }
   const pa = (al.providers[p.id] ||= { models: {}, reviewed: [] });
+  // 手で編集された許可リストでも画面を落とさない（不正な形の値は空として扱い、保存時に正規化する）。
+  if (!pa.models || typeof pa.models !== "object" || Array.isArray(pa.models)) pa.models = {};
+  if (!Array.isArray(pa.reviewed)) pa.reviewed = [];
   const reviewed = new Set(pa.reviewed);
   const list = models.filter((m) => !m.hidden);
   console.log(`■ ${p.id}：${list.length}モデル / 許可済み ${list.filter((m) => pa.models[m.id]).length}`);

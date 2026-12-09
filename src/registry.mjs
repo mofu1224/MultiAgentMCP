@@ -20,10 +20,19 @@ export class Registry {
   async init() {
     for (const [id, pc] of Object.entries(this.cfg.providers)) {
       if (pc.enabled === false) continue;
+      // 1件の設定・実装の不備でサーバー全体を起動不能にせず、そのプロバイダーだけを利用不可として報告する。
+      const broken = reason => this.providers.set(id, { id, type: pc.type, broken: reason });
+      if (!pc.module && !/^[A-Za-z0-9][\w-]*$/.test(String(pc.type))) { broken(`プロバイダー種別 ${pc.type} が不正です`); continue; }
       const file = pc.module ? path.resolve(ROOT, pc.module) : path.join(ROOT, "src", "providers", `${pc.type}.mjs`);
-      if (!existsSync(file)) { this.providers.set(id, { id, type: pc.type, broken: `プロバイダー種別 ${pc.type} の実装がありません` }); continue; }
-      const mod = await import(pathToFileURL(file).href);
-      this.providers.set(id, mod.default(id, pc));
+      if (!existsSync(file)) { broken(`プロバイダー種別 ${pc.type} の実装がありません`); continue; }
+      try {
+        const mod = await import(pathToFileURL(file).href);
+        if (typeof mod.default !== "function") throw new Error("default exportがプロバイダー生成関数ではありません");
+        const provider = mod.default(id, pc);
+        if (!provider || typeof provider.available !== "function" || typeof provider.listModels !== "function")
+          throw new Error("プロバイダー実装に必要なavailable/listModelsがありません");
+        this.providers.set(id, provider);
+      } catch (error) { broken(`プロバイダー ${id} を初期化できません: ${error.message}`); }
     }
   }
 
@@ -58,7 +67,11 @@ export class Registry {
     const fetching = (async () => {
       await null; // 同期例外でも登録前にfinallyが走らないよう、必ず一度非同期へ移る
       try {
-        const models = await p.listModels({ observed: this.log.observedModels(providerId) });
+        const listed = await p.listModels({ observed: this.log.observedModels(providerId) });
+        // 形の壊れた一覧で検証を内部例外にしない。配列でなければ取得失敗（以前の正常な一覧を保持）とし、
+        // idの無い個別の項目は選択できないため除く（1件の不備で全モデルを使えなくしない）。
+        if (!Array.isArray(listed)) throw new Error("モデル一覧の形式が不正です（配列が必要）");
+        const models = listed.filter(m => m && typeof m === "object" && typeof m.id === "string" && m.id);
         const entry = { at: Date.now(), models, error: null };
         this.cache.set(providerId, entry);
         return entry;

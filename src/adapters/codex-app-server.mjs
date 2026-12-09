@@ -51,7 +51,11 @@ export function verifyThreadStart(response, { model, effort }) {
   return { effective, problems };
 }
 
-export async function openCodexSession({ command = "codex", prefixArgs = [], model, effort, cwd, permission, env, signal }) {
+// app-serverが起動しても応答しない場合、実行全体の期限（既定15分）まで待たずに失敗させる。
+export const STARTUP_TIMEOUT_MS = 60000;
+
+export async function openCodexSession({ command = "codex", prefixArgs = [], model, effort, cwd, permission, env, signal,
+  startupTimeoutMs = STARTUP_TIMEOUT_MS }) {
   if (permission !== "full-access") throw new Error("codex app-serverアダプターはfull-access会話専用です");
   const configured = await runProcess({ command, args: [...prefixArgs, ...DISABLED_FEATURES, "mcp", "list", "--json"],
     cwd, env, signal, timeoutMs: 15000 });
@@ -145,13 +149,15 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
   };
 
   let started;
-  let onStartupAbort;
+  let onStartupAbort, startupTimer;
   try {
     const abort = new Promise((_, reject) => {
       if (signal?.aborted) reject(new Error("cancelled"));
       onStartupAbort = () => reject(new Error("cancelled"));
       signal?.addEventListener("abort", onStartupAbort, { once: true });
+      startupTimer = setTimeout(() => reject(new Error(`codex app-serverが${startupTimeoutMs}ms以内に開始応答を返しません`)), startupTimeoutMs);
     });
+    abort.catch(() => {}); // 開始成功後に期限切れになっても未処理のrejectionを作らない
     await Promise.race([request("initialize", { clientInfo: CLIENT }), abort]);
     send({ method: "initialized" });
     started = await Promise.race([request("thread/start", threadStartParams({ model, effort, cwd })), abort]);
@@ -163,6 +169,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
     await close().catch(() => {});
     throw error;
   } finally {
+    clearTimeout(startupTimer);
     signal?.removeEventListener("abort", onStartupAbort);
   }
   const opened = verifyThreadStart(started, { model, effort }).effective;

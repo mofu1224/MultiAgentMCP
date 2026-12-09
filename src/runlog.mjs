@@ -14,7 +14,8 @@ export class RunLog {
     this.cached = { identity: null, offset: 0, records: [] };
   }
 
-  #identity(st) { return `${st.dev}:${st.ino}`; }
+  // inodeを持たないファイルシステム（ino=0）でも置換を検出できるよう作成時刻も使う。
+  #identity(st) { return `${st.dev}:${st.ino}:${st.birthtimeNs}`; }
   #parse(text) {
     return text.split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
   }
@@ -43,9 +44,23 @@ export class RunLog {
       "modelRequested", "modelUsed", "modelsObserved", "effort", "permission", "isolation",
       "phase", "startedAt", "endedAt", "ok", "status", "timedOut", "durationMs"];
     const entry = Object.fromEntries(fields.filter(k => rec[k] !== undefined).map(k => [k, rec[k]]));
-    if (rec.usage) entry.usage = Object.fromEntries(Object.entries(rec.usage).filter(([, v]) => typeof v === "number" && Number.isFinite(v)));
-    appendFileSync(this.file, JSON.stringify(entry) + "\n", { mode: 0o600 });
+    if (rec.usage && typeof rec.usage === "object")
+      entry.usage = Object.fromEntries(Object.entries(rec.usage).filter(([, v]) => typeof v === "number" && Number.isFinite(v)));
+    // 記録の失敗（容量不足・権限・削除されたデータフォルダ等）で、実行済みの結果を失わせない。
+    try {
+      try { appendFileSync(this.file, JSON.stringify(entry) + "\n", { mode: 0o600 }); }
+      catch (error) {
+        if (error.code !== "ENOENT") throw error;
+        mkdirSync(path.dirname(this.file), { recursive: true });
+        appendFileSync(this.file, JSON.stringify(entry) + "\n", { mode: 0o600 });
+      }
+    } catch (error) {
+      this.failures = (this.failures || 0) + 1;
+      try { process.stderr.write(`[multi-agent-mcp] 実行記録を書き込めません: ${error.message}\n`); } catch { /* 無視 */ }
+      return false;
+    }
     this.compact();
+    return true;
   }
 
   read() {

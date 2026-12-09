@@ -37,15 +37,35 @@ const server = new McpServer({ name: "multi-agent-mcp", version: VERSION }, {
 });
 const reply = (obj) => ({ content: [{ type: "text", text: JSON.stringify(obj, null, 2) }] });
 const fail = (msg) => ({ content: [{ type: "text", text: JSON.stringify({ error: msg }) }], isError: true });
-const safe = (fn) => async (args, extra) => { try { return await fn(args, extra); } catch (e) { return fail(e.message); } };
+// 要求ごとの進捗通知。応答より前に送った通知を書き出し終えてから応答する。
+// SDKのクライアントは通知を1マイクロタスク遅れて処理する一方で応答は即時に処理し、応答で進捗ハンドラを消すため、
+// 同じ読取りに通知と応答が入ると直前の通知が捨てられる。書出し完了と1回の待機で応答を後の読取りへ分ける。
+const notifiers = new WeakMap();
 const progress = extra => {
+  let notifier = notifiers.get(extra);
+  if (notifier) return notifier;
   let sequence = 0;
-  return event => {
-    if (extra?._meta?.progressToken !== undefined)
-      void extra.sendNotification({ method: "notifications/progress", params: {
-        progressToken: extra._meta.progressToken, progress: ++sequence, message: event.stage,
-      } }).catch(() => {});
+  const pending = new Set();
+  notifier = event => {
+    if (extra?._meta?.progressToken === undefined) return;
+    const sent = Promise.resolve().then(() => extra.sendNotification({ method: "notifications/progress", params: {
+      progressToken: extra._meta.progressToken, progress: ++sequence, message: event.stage,
+    } })).catch(() => {}).finally(() => pending.delete(sent));
+    pending.add(sent);
   };
+  notifier.flush = async () => {
+    if (!sequence) return;
+    while (pending.size) await Promise.allSettled([...pending]);
+    await new Promise(resolve => setTimeout(resolve, 5));
+  };
+  if (extra && typeof extra === "object") notifiers.set(extra, notifier);
+  return notifier;
+};
+const safe = (fn) => async (args, extra) => {
+  let response;
+  try { response = await fn(args, extra); } catch (e) { response = fail(e.message); }
+  if (extra && typeof extra === "object") await notifiers.get(extra)?.flush().catch(() => {});
+  return response;
 };
 
 server.registerTool("list_providers", {

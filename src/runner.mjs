@@ -67,6 +67,8 @@ export class Runner {
     if (this.inherited.depth !== 0 || this.inherited.rootId || this.inherited.parentRun)
       return { error: "子からの直接再帰呼び出しは禁止です。親の固定実行器へ要求を返してください" };
     const provider = this.reg.get(req.provider);
+    if (!provider.capabilities || !Array.isArray(provider.capabilities.permissions))
+      return { error: `プロバイダー ${req.provider} の機能情報（capabilities.permissions）が不正なため実行を拒否しました` };
     const avail = await provider.available();
     if (!avail.ok) return { error: `プロバイダー ${req.provider} は利用不可: ${avail.reason}` };
 
