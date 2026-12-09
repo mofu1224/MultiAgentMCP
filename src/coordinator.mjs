@@ -1,7 +1,8 @@
 // 配置単位の同時実行枠と受付数。本文・認証情報は保存しない。
 // 受付予算は既定で上限なし（2026-11-15 ユーザー判断）。config の maxCallsPerRoot を正の整数にした場合だけ上限として使う。
 // 実行枠は所有プロセスのハートビートで生存を示し、所有者が消えた枠・更新が途絶えた枠は自動で回収する。
-// 接続はプロセス内で使い回し（毎操作の開閉と文の再準備を避ける）、DBファイルが削除・置換されたら開き直す。
+// POSIXでは接続をプロセス内で使い回し（毎操作の開閉と文の再準備を避ける）、DBファイルが削除・置換されたら開き直す。
+// Windowsは開いているファイルを削除できず、常時接続がデータフォルダの削除・移動を妨げるため、操作ごとに閉じる。
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, statSync } from "node:fs";
 import path from "node:path";
@@ -30,8 +31,10 @@ export function processAlive(pid) {
 }
 
 export class Coordinator {
-  constructor(dir, { maxConcurrent = 3, maxCalls = 0, staleMs = STALE_MS, heartbeatMs = HEARTBEAT_MS, alive = processAlive } = {}) {
+  constructor(dir, { maxConcurrent = 3, maxCalls = 0, staleMs = STALE_MS, heartbeatMs = HEARTBEAT_MS, alive = processAlive,
+    persistent = process.platform !== "win32" } = {}) {
     mkdirSync(dir, { recursive: true });
+    this.persistent = persistent;
     this.file = path.join(dir, "control.sqlite");
     this.staleMs = staleMs;
     this.alive = alive;
@@ -43,11 +46,13 @@ export class Coordinator {
   }
   #conn = null;
   #identity = null;
+  #readyIdentity = null; // 表の準備を済ませたDBファイル（同じファイルへ毎回準備処理を繰り返さない）
   #statements = new Map();
   #releaseWaiters = new Set();
   #fileIdentity() {
     const st = statSync(this.file, { bigint: true, throwIfNoEntry: false });
-    return st ? `${st.dev}:${st.ino}` : null;
+    // inodeを持たないファイルシステム（ino=0）でも置換を検出できるよう作成時刻も使う。
+    return st ? `${st.dev}:${st.ino}:${st.birthtimeNs}` : null;
   }
   #disconnect() {
     const conn = this.#conn;
@@ -63,8 +68,14 @@ export class Coordinator {
       try { conn.exec("PRAGMA busy_timeout=5000;"); }
       catch (error) { try { conn.close(); } catch { /* 無視 */ } throw error; }
       this.#conn = conn;
+      try {
+        // 新しい・置換されたDBファイルだけ表を準備する（開いただけでは空ファイルが未作成の場合がある）。
+        if (this.#fileIdentity() === null || this.#fileIdentity() !== this.#readyIdentity) {
+          this.#setup(conn);
+          this.#readyIdentity = this.#fileIdentity();
+        }
+      } catch (error) { this.#disconnect(); throw error; }
       this.#identity = this.#fileIdentity();
-      try { this.#setup(conn); } catch (error) { this.#disconnect(); throw error; }
     }
     return this.#conn;
   }
@@ -109,6 +120,8 @@ export class Coordinator {
       // ロック待ち以外の失敗は接続を作り直して次回へ持ち越さない。
       if (!/busy|locked/i.test(String(error?.message))) this.#disconnect();
       throw error;
+    } finally {
+      if (!this.persistent) this.#disconnect(); // Windows: ファイルを開いたままにしない
     }
   }
   /** 同じプロセス内で枠が解放されるか、ms経過か、取消まで待つ。 */

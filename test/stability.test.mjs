@@ -232,3 +232,25 @@ test("wait_agents: 終了通知を積まない同期ジョブをjob_idsで待っ
     assert.ok(Date.now() - started < 2000, "期限まで待たない");
   } finally { await control.shutdown(); }
 });
+
+test("Coordinator: 操作ごとに閉じる方式（Windows既定）はDBファイルを開いたままにせず、常時接続方式は使い回す", { skip: process.platform !== "linux" }, async () => {
+  const { readdirSync, readlinkSync } = await import("node:fs");
+  const openHandles = file => readdirSync("/proc/self/fd").filter(fd => {
+    try { return readlinkSync(`/proc/self/fd/${fd}`) === file; } catch { return false; }
+  }).length;
+  for (const persistent of [false, true]) {
+    const state = mkdtempSync(path.join(dir, `coord-mode-${persistent}-`));
+    const c = new Coordinator(state, { maxConcurrent: 1, heartbeatMs: 3600000, persistent });
+    try {
+      c.reserve("a"); assert.equal(c.tryAcquire("a"), true); c.release("a");
+      const file = path.join(state, "control.sqlite");
+      assert.equal(openHandles(file), persistent ? 1 : 0, `persistent=${persistent}`);
+      if (!persistent) {
+        rmSync(state, { recursive: true, force: true }); // Windowsでは開いたファイルがあると失敗する操作
+        c.reserve("b");
+        assert.equal(c.tryAcquire("b"), true, "削除後も表を作り直して動く");
+        assert.equal(c.status().accepted, 1);
+      }
+    } finally { c.close(); }
+  }
+});
