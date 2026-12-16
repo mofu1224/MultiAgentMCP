@@ -134,7 +134,8 @@ export class Runner {
       const efforts = modelInfo?.efforts;
       if (Array.isArray(efforts)) {
         if (!efforts.includes(effort)) {
-          return { error: `Effort ${effort} は ${model} の対応範囲外です（対応: ${efforts.join(", ")}）`, supportedEfforts: efforts };
+          return { error: efforts.length ? `Effort ${effort} は ${model} の対応範囲外です（対応: ${efforts.join(", ")}）`
+            : `${model} はEffort指定に対応しません。effortを省略してください`, supportedEfforts: efforts };
         }
       }
     }
@@ -153,6 +154,8 @@ export class Runner {
     else if (usesTools && req.isolation !== "brokered") warnings.push("CLI標準制限で実行します。外部OS隔離・認証/通信の分離ではなく、信頼する子向けです");
     if (provider.type === "claude-cli" && isolation === "provider-native")
       warnings.push("Claudeのファイルツールはrestrictedで制限し、シェルは専用MXC実行器へ委譲します。Claude CLIプロセス自体は信頼境界の内側です");
+    if (provider.type === "agy-cli" && isolation === "provider-native")
+      warnings.push("agyのread-onlyはCLIの権限規則（書込み・コマンド・MCPツール・ブラウザ操作の拒否）による制限です。ファイル読取とWeb取得は制限せず、OS隔離ではありません");
     if (req.files?.length && !P.allowedCwdRoots.length) return { error: "ファイル転送にはallowedCwdRootsの明示設定が必要です" };
 
     const timeoutMs = Math.min(req.timeout_ms || P.defaultTimeoutMs, P.maxTimeoutMs, CONTROL.maxTimeoutMs);

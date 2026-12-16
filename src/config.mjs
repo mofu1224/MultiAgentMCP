@@ -9,6 +9,7 @@ const DEFAULTS = {
   providers: {
     codex: { type: "codex-cli", enabled: true },
     claude: { type: "claude-cli", enabled: true },
+    agy: { type: "agy-cli", enabled: true },
   },
   policy: {
     maxDepth: 1,                 // 直接再帰は固定制御で禁止

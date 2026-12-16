@@ -3,6 +3,26 @@ type: changelog
 ---
 # 変更履歴
 
+## 1.2.0 — 2026-12-16
+
+Google Antigravity CLI（`agy`）に対応。既存のツール・入出力・設定項目は互換のまま。
+
+### Antigravity CLI（agy）
+
+- プロバイダー種別 `agy-cli` を追加し、既定設定で有効にした（未導入の環境では利用不可として表示されるだけ）。規約上の扱いを明確にするため、公式CLIのヘッドレスprint mode（`--input-format stream-json --output-format stream-json`）だけで呼び出し、ACP・ローカルの言語サーバー・認証情報には触れない。プロンプトはstdinで渡す。
+- モデル一覧は `agy models` から実行時取得する。モデルIDがEffortを含むため `effort` は省略する（指定すると拒否）。
+- full-access: `--dangerously-skip-permissions` とセッション限定の `mcp(*)` 拒否で起動し、同じ子プロセスで会話を継続する（mode=native）。モデル変更は未対応。実行中ターンの中断要求が無いため、取消時は子プロセスを終了してその会話を継続不能にする。
+- read-only: 承認を省略せず、`write_file(*)`・`command(*)`・`mcp(*)`・`execute_url(*)` を拒否する。編集・ノートブック編集・サブエージェント経由の書込み・シェル・MCPツール・ブラウザ操作の拒否を実機で確認した。workspace-write（agyでは作業場所だけの書込みを表現できない）とbrokeredは非対応。
+- 起動前に生成なしの `agy -p /permissions` で拒否規則を確認し、起動直後の `init` で実効モデル・権限モードを照合する。不一致なら入力を送らない。利用者の `settings.json` の `permissions` は保持して合成し、解析できない場合は起動しない。
+- agyは会話をディスクへ保存するため、子の終了後にその会話を公式の `agy conversations clean` で削除し、残る `brain/<ID>` も削除する。削除の失敗は結果を失わず警告で返す。
+- `--json-schema` はルートがobjectのSchemaに使い（単発実行）、会話中は従来どおり指示＋返却前のSchema検証で扱う。
+- 実機確認（Windows・agy 1.5.31）: `node test/full-access-live.mjs agy <model> -`（編集・シェル・native継続・取消・timeout・close・会話記録の削除）と新しい `node test/agy-live.mjs <model>`（read-onlyの拒否・構造化出力・replay継続・非対応権限の拒否）。macOS・Linuxでの実機確認は未実施。
+
+### 修正
+
+- Effort非対応モデルのnative会話で、2回目以降の入力（effort省略）が「Effort変更に未対応」と誤って拒否される問題を修正した。
+- Effort非対応モデルにeffortを指定した場合の拒否理由を、空の対応一覧ではなく「effortを省略してください」と示すようにした。
+
 ## 1.1.0 — 2026-12-09
 
 動作安定性と効率の改善。ツールの入出力・設定項目は互換のまま。

@@ -1,5 +1,6 @@
 // 既定full-access（permission省略）のnative会話を実機で検証する任意試験。モデル利用枠を消費する。通常のnpm testでは実行しない。
 // 使い方: node test/full-access-live.mjs <provider> <許可済みmodel> <許可済みeffort>
+// Effort非対応のモデル（agyはモデルIDがEffortを含む）は effort に - を指定する。
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync, statSync } from "node:fs";
@@ -8,11 +9,12 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
 
-const [provider, model, effort, switchModel] = process.argv.slice(2);
-if (!provider || !model || !effort) {
-  console.log("使い方: node test/full-access-live.mjs <provider> <許可済みmodel> <許可済みeffort> [会話中に切り替える許可済みmodel]");
+const [provider, model, effortArg, switchModel] = process.argv.slice(2);
+if (!provider || !model || !effortArg) {
+  console.log("使い方: node test/full-access-live.mjs <provider> <許可済みmodel> <許可済みeffort|-> [会話中に切り替える許可済みmodel]");
   process.exit(1);
 }
+const effort = effortArg === "-" ? undefined : effortArg;
 const dir = mkdtempSync(path.join(tmpdir(), "mamcp-falive-"));
 const cwd = path.join(dir, "workspace");
 mkdirSync(cwd);
@@ -34,7 +36,10 @@ function newestUnder(root, depth = 4) {
   walk(root, depth);
   return { newest, count };
 }
-const historyRoot = provider === "codex" ? path.join(homedir(), ".codex", "sessions") : path.join(homedir(), ".claude", "projects");
+// agyは会話を保存するため、終了時に削除されて件数が戻ることを確認する。
+const historyRoot = provider === "codex" ? path.join(homedir(), ".codex", "sessions")
+  : provider === "agy" ? path.join(homedir(), ".gemini", "antigravity-cli", "conversations")
+    : path.join(homedir(), ".claude", "projects");
 const before = newestUnder(historyRoot);
 const started = Date.now();
 

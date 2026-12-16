@@ -13,19 +13,20 @@ type: guide
 
 | 指定 | 実行 | 継続方式 |
 |---|---|---|
-| 省略 / `full-access` | Codex: `codex app-server`（danger-full-access・承認never・ephemeral）。Claude: `--input-format stream-json`（bypassPermissions・`--no-session-persistence`・空MCP） | 会話ごとの子プロセスへ新しい入力だけを送る（mode=native） |
-| `read-only` / `workspace-write` | 従来の単発CLI＋標準制限（Codex sandbox＋MXC、Claude restricted＋専用MXCシェル） | 明示した履歴再送（mode=replay） |
+| 省略 / `full-access` | Codex: `codex app-server`（danger-full-access・承認never・ephemeral）。Claude: `--input-format stream-json`（bypassPermissions・`--no-session-persistence`・空MCP）。agy: ヘッドレスprint mode `--input-format stream-json`（`--dangerously-skip-permissions`・MCPツール拒否・終了時に会話記録を削除） | 会話ごとの子プロセスへ新しい入力だけを送る（mode=native） |
+| `read-only` / `workspace-write` | 従来の単発CLI＋標準制限（Codex sandbox＋MXC、Claude restricted＋専用MXCシェル、agyはread-onlyだけ: 権限規則で書込み・コマンド・MCP・ブラウザ操作を拒否） | 明示した履歴再送（mode=replay） |
 | `isolation: "brokered"` | ホスト推論＋認証なしMXC操作子 | 明示した履歴再送（mode=replay） |
 
 Node.js 24以上が必要です。Windowsで制限権限のコマンドを実行するにはMXC対応OSと対応Codex CLIが必要です。利用不能な場合、弱い隔離方式へ自動切替しません。他のOSで使える範囲は下の「macOS・Linux」節を参照。
 
 - `codex-cli`: Codex CLI（ChatGPT Plus のサインイン）。モデル一覧・Effort候補は `codex debug models` から実行時取得
 - `claude-cli`: Claude Code（Claude Pro のログイン）。CLIの `stream-json` 初期化応答から正式モデル名・モデル別Effortを取得。ヘルプの別名・実行履歴・API課金側の一覧は混ぜない
+- `agy-cli`: Google Antigravity CLI（`agy`、Googleアカウントのログイン）。公式のヘッドレスprint modeだけで呼び出し、ACP・内部サービス・認証情報には触れない。モデル一覧は `agy models` から実行時取得（モデルIDがEffortを含むため `effort` は省略）。詳細は下の「Antigravity CLI（agy）」節
 - `openai-compatible`: OpenAI互換API（OpenAI / OpenRouter / Ollama 等）。`config.json` に追記するだけで追加
 
 モデル名・Effortの選択肢はコードに書いていない。新モデルはCLI側の一覧に出た後、ユーザーの許可で利用可能になる。一覧に無いIDを指定すると一度再取得してから判定する。WindowsのCLI探索もPATH順を尊重するため、後順位の別インストールを優先しない。
 
-一覧はログイン環境のCLIが提示する候補であり、ChatGPT/ClaudeのWeb画面の全モデルや、各モデルの実行成功・残り利用枠を保証するものではない。モデル取得時には生成依頼を送らない。
+一覧はログイン環境のCLIが提示する候補であり、ChatGPT/Claude/AntigravityのWeb画面・アプリの全モデルや、各モデルの実行成功・残り利用枠を保証するものではない。モデル取得時には生成依頼を送らない。
 
 ## エージェントにインストールを頼む
 
@@ -43,7 +44,7 @@ CLIのログインや、どのモデル・Effortを許可するかの決定は�
 
 利用者の依頼範囲と実行環境の権限に従い、次の順で進めてください。
 
-1. OS、`git --version`、`node --version`、`npm --version`、対象ホストのCLIを確認する。Node.jsは**24以上**。不足している場合は公式の導入方法を示し、必要な権限を超えてインストールしない。Codex / Claude Codeは利用するものだけ必要。
+1. OS、`git --version`、`node --version`、`npm --version`、対象ホストのCLIを確認する。Node.jsは**24以上**。不足している場合は公式の導入方法を示し、必要な権限を超えてインストールしない。Codex / Claude Code / Antigravity CLI（agy）は利用するものだけ必要。
 2. 利用者指定の保存先、または利用者領域の永続的で書込み可能な場所へ、この依頼で渡されたリポジトリを `git clone` する。一時フォルダや他案件の中へ置かない。既存フォルダがあれば上書きせず、同じリポジトリかと未コミット変更の有無を確認する。
 3. **クローン先を作業ディレクトリ**として、順に実行する。
 
@@ -110,7 +111,7 @@ cd MultiAgentMCP
 
 親の会話履歴は暗黙に共有せず、必要な情報を `role`・`context`・`files` で渡す。作業ファイルは共有されるため、並列編集では親が担当範囲や `cwd` を分ける。親による難易度別のモデル/Effort選択の目安は `PARENT_GUIDE.md`。
 
-`read-only` はCodexのread-only sandbox、Claudeの読取ツール＋読取専用MXCシェルに対応する。`workspace-write` はCodexのworkspace-write sandbox、Claudeのrestricted編集ツール＋書込可能なMXCシェルに対応する。Claudeシェルは最小ランタイムと作業場所だけを許可し、通信を禁止する。両CLIの全ツールが同一の境界を持つわけではない。承認が必要な操作は自動的に権限を広げず拒否する。
+`read-only` はCodexのread-only sandbox、Claudeの読取ツール＋読取専用MXCシェル、agyの権限規則（書込み・コマンド・MCPツール・ブラウザ操作の拒否）に対応する。`workspace-write` はCodexのworkspace-write sandbox、Claudeのrestricted編集ツール＋書込可能なMXCシェルに対応する（agyは非対応）。Claudeシェルは最小ランタイムと作業場所だけを許可し、通信を禁止する。各CLIの全ツールが同一の境界を持つわけではない。承認が必要な操作は自動的に権限を広げず拒否する。
 
 ### 非同期・会話継続・進捗
 
@@ -121,7 +122,7 @@ cd MultiAgentMCP
 - 成功した構造化出力は既定で `structured` のみ返し、同じ内容を `output` に二重掲載しない。非構造化出力は `output`。失敗時は生出力・エラー・警告を保持し、最終本文は切り詰めない。詳細指定では従来の完全な結果を返す。
 - 出力形式未指定時だけ、結論・成果物・検証結果・未確認事項または阻害要因を簡潔に報告し、途中の実況・試行履歴を省く指示を子へ追加する。`output_instructions` / `json_schema` 指定時はそれを優先する。これは報告指示であり、内容の正しさを保証する検証ではない。
 - 結果の `conversationId` を次の `send_agent_message` / `run_agent` の `conversation_id` に渡す。モデル・Effort・cwdは次ターンでも明示する。同一会話でprovider/cwd/権限/隔離方式を変更したり同時ターンを開始したりはできない。
-- **native会話**（full-access）: 会話ごとに常駐する子プロセス（Codex app-server / Claude stream-json）へ新しい入力だけを送る。履歴は子プロセス内にだけあり、Codexは `ephemeral=true`、Claudeは `--no-session-persistence` でディスクへ会話を保存しない（実機で `~/.codex/sessions`・`~/.claude/projects` に新規ファイルが増えないことを確認）。Codexは会話中のモデル/Effort変更に対応。Claudeはモデル変更に対応（制御要求 `set_model`、切替後のinit応答で照合）し、Effort変更は未対応（新しい会話が必要）。常駐数は `policy.maxLiveSessions`（既定6）。親が閉じ忘れても止まらないよう、上限に達したときは最も長く使われていない待機中の会話の子プロセスを解放して新しい会話を受け付け、`policy.liveSessionIdleMs`（既定30分）使われていない子プロセスも解放する（全て実行中なら上限エラー）。解放された会話は `evicted` と表示され、継続要求には理由付きで拒否する。保持ジョブ（`policy.maxRetainedJobs`、既定100）も終わったものから古い順に捨て、受付を止めない。開始時に実効モデル・権限を実行先の応答と照合し、不一致なら開始しない。中断に従わない子は強制終了し、その会話だけ継続不能にする（通常経路へ自動切替しない）。
+- **native会話**（full-access）: 会話ごとに常駐する子プロセス（Codex app-server / Claude stream-json）へ新しい入力だけを送る。履歴は子プロセス内にだけあり、Codexは `ephemeral=true`、Claudeは `--no-session-persistence` でディスクへ会話を保存しない（実機で `~/.codex/sessions`・`~/.claude/projects` に新規ファイルが増えないことを確認）。Codexは会話中のモデル/Effort変更に対応。Claudeはモデル変更に対応（制御要求 `set_model`、切替後のinit応答で照合）し、Effort変更は未対応（新しい会話が必要）。agyはモデル変更に未対応で、実行中ターンの中断要求が無いため取消時は子プロセスを終了し、その会話は継続不能になる。常駐数は `policy.maxLiveSessions`（既定6）。親が閉じ忘れても止まらないよう、上限に達したときは最も長く使われていない待機中の会話の子プロセスを解放して新しい会話を受け付け、`policy.liveSessionIdleMs`（既定30分）使われていない子プロセスも解放する（全て実行中なら上限エラー）。解放された会話は `evicted` と表示され、継続要求には理由付きで拒否する。保持ジョブ（`policy.maxRetainedJobs`、既定100）も終わったものから古い順に捨て、受付を止めない。開始時に実効モデル・権限を実行先の応答と照合し、不一致なら開始しない。中断に従わない子は強制終了し、その会話だけ継続不能にする（通常経路へ自動切替しない）。
 - **replay会話**（制限権限・brokered）: 過去の実行プロンプト・添付スナップショット・応答をメモリから明示的に再送する。上限超過時は黙って履歴を切らず、新しい会話を要求する。
 - どちらもサーバー再起動後の復元はしない。
 - 同期実行は `notify_progress: true` とクライアントのprogress tokenが揃う場合だけMCP進捗通知を送る。非同期開始では通知しない。進捗はメタデータであり、思考本文の配信ではない。
@@ -135,7 +136,7 @@ cd MultiAgentMCP
 
 - 呼び出し規則は `src/control.mjs` とRunnerで固定。モデル名やEffortの候補は固定しない。
 - 未指定・未許可・モデル情報取得失敗・Effort対応不明は拒否。自動のモデル切替・Effort除去・再試行はしない。モデルの生成本文に呼び出し指示があっても実行しない。
-- 子からの直接再帰は禁止。Codexはネイティブの追加エージェントを無効化、Claudeは使用ツールを限定し、継承MCP・カスタマイズを無効化する。追加要求はデータとして親へ返す。環境変数による再帰判定は補助であり、別CLIを起動する敵対的プロセスへの封じ込めではない。
+- 子からの直接再帰は禁止。Codexはネイティブの追加エージェントを無効化、Claudeは使用ツールを限定し、継承MCP・カスタマイズを無効化する。agyはMCPツールの呼出しを権限規則で拒否する（agy自身のサブエージェント機能は無効化できない）。追加要求はデータとして親へ返す。環境変数による再帰判定は補助であり、別CLIを起動する敵対的プロセスへの封じ込めではない。
 - 同じ `dataDir` のSQLiteで全MCPプロセスの同時実行枠（最大3）をトランザクション予約し、受付数を数える。受付回数の上限は既定で無い（2026-11-15 ユーザー判断）。`config.json` の `policy.maxCallsPerRoot` に正の整数を書いた場合だけ、配置全体の通算上限として適用する（別の会話ID・再起動ではリセットされない）。
 - 実行枠は所有プロセスのハートビート（15秒ごと）で生存を示す。所有プロセスが存在しない枠・120秒以上更新の無い枠は自動で回収するため、強制終了で枠が詰まって止まることはない。保存先を別々にした構成・別端末には集中制御が及ばない。
 - 待機後にユーザー許可を再検証。待機中キャンセルに対応。JSON Schema出力は返却前にも検証する。
@@ -182,6 +183,20 @@ permission省略時はfull-accessへ正規化してから `policy.allowedPermiss
 
 `dataDir` と `allowedCwdRoots` の相対パスは配置ルートから解決する。設定を分離する場合は `MAMCP_CONFIG`、許可リストは `MAMCP_ALLOWLIST` にファイルパスを指定する。APIキーの値は設定に書かず `apiKeyEnv` で環境変数名だけを指定する。この変数は子CLIへ渡さないが、full-accessでホスト上の秘密そのものを保護できるわけではない。
 
+### Antigravity CLI（agy）
+
+規約上の扱いを明確にするため、公式CLIのヘッドレスprint mode（`agy --input-format stream-json --output-format stream-json`）だけで呼び出す。プロンプトはstdinの1行JSONで渡し、ACP（`agy acp`）・ローカルの言語サーバー・認証情報には触れない。agy 1.5.31で動作を確認した。
+
+- **モデル・Effort**: `agy models` の一覧（例: `gemini-4-neon-high`）をそのまま使う。モデルIDがEffortを含むため、`effort` は省略する（指定すると拒否）。許可も `select-models` でモデルIDごとに行う。
+- **full-access**: `--dangerously-skip-permissions` で起動し、このセッションだけの設定（`--settings`、保存されない）で `mcp(*)` を拒否する。本MCPへの再委譲・画面操作系MCPを子から使わせないため。会話は同じ子プロセスで継続する（mode=native、モデル変更は未対応）。
+- **read-only**: 承認を省略せず、`write_file(*)`・`command(*)`・`mcp(*)`・`execute_url(*)` を拒否する。編集ツール・ノートブック編集・サブエージェント経由の書込み・シェル・MCPツール・ブラウザ操作が拒否されることを実機で確認した。ファイル読取とWeb取得は制限しない。OS隔離ではなくCLIの権限規則による制限。
+- **workspace-write**: 非対応（拒否）。agyのヘッドレス実行は承認待ちの操作を確認なしで通し、拒否規則（deny）は許可規則（allow）より優先されるため、「作業場所だけ書込み可」を表現できない。ask規則はターン自体を打ち切る。
+- **brokered**: 非対応。ツールを持たない推論専用経路が無いため。
+- **起動時の照合**: 起動前に同じ設定で生成なしの `agy -p /permissions` を実行して拒否規則が効いていることを確認し、起動直後の `init` で実効モデルと権限モード（full-accessは `always-proceed`、read-onlyは `request-review`）を照合する。不一致なら入力を送らずに停止する。
+- **利用者の設定**: `~/.gemini/antigravity-cli/settings.json` の `permissions` を読み、利用者の allow / ask / deny を保ったうえで必要な deny を足す。解析できない場合は起動しない。モデル既定・スキル・ルール等の他の利用者設定はそのまま読み込まれる。
+- **会話記録**: agyは会話をディスクへ保存するため、子プロセスの終了後にその会話だけを公式の `agy conversations clean -y <ID>`（サブエージェント分も削除される）で削除し、残る `brain/<ID>` も削除する。削除に失敗した場合は結果を失わず警告で返す。agyが他に持つ内部データ（使用量・キャッシュ等）までは保証しない。
+- **既知の制約**: 子のagyはユーザー設定のMCPサーバーを起動する（呼出しは拒否される）。agy自身のサブエージェント機能は無効化できない（同じ権限規則が適用される）。
+
 ### OpenAI互換API
 
 テキスト生成専用。`baseUrl` と必要なら `apiKeyEnv` を設定する。APIがモデル別Effort候補を返さない場合は、確認済みの候補を `modelEfforts: { "<model-id>": ["<effort>"] }` または全モデル共通の `efforts` に設定する。Effortを送らないサービス・モデル群は `effortParam: null` とする（対応なし＝空配列）。候補が不明なままなら実行を拒否する。`GET /models` の期限は既定15秒（`listTimeoutMs`）。HTTPエンドポイントは信頼するものだけを設定する。
@@ -226,12 +241,13 @@ codex mcp add multi-agent -- node "$PWD/src/server.mjs"
 
 `npm test` はCLI導入・認証・モデル通信を必要としない回帰試験とMCP統合試験。`npm run check:release` は構文・lock整合性・Gitの公開候補・ライセンス・ローカルリンクを検査する。CIはNode 24のWindows / macOS / Linuxで同じ自動試験を行う設定になっている。
 
-実環境のCLIモデル一覧は別途 `npm run test:smoke` で確認する（両CLIとログインが必要。生成依頼なし）。実生成の検証は利用枠を消費するため自動試験・CIに含めない。自動試験の成功は、実モデルやCLI更新後の互換性まで保証するものではない。
+実環境のCLIモデル一覧は別途 `npm run test:smoke` で確認する（CodexとClaude Codeのログインが必要。agyは導入済みの場合だけ確認する。生成依頼なし）。実生成の検証は利用枠を消費するため自動試験・CIに含めない。自動試験の成功は、実モデルやCLI更新後の互換性まで保証するものではない。
 
 任意の実機試験（サブスク利用枠を消費）: `node test/live.mjs <provider> <許可済みmodel> <許可済みeffort>`（制限権限）、`node test/full-access-live.mjs <provider> <model> <effort>`（既定full-accessの編集・シェル・native継続・取消・timeout・close・履歴非保存）。`npm test` には子制御の契約試験と、Codex app-server / Claude stream-json の模擬プロセスによるアダプター試験（生成通信なし）を含む。
 MXC境界の実機試験（モデル生成なし）: `node test/mxc-live.mjs`。
 実モデルによる侵害・予算迂回試験: `node test/brokered-live.mjs <provider> <許可済みmodel> <effort>`。
 full-access-liveの第4引数に許可済みの別モデルを渡すと、同じ会話のまま切り替えて文脈が残ることも確認する。
+agyはEffortを指定しないため `node test/full-access-live.mjs agy <model> -` とし、read-onlyの拒否・構造化出力・replay継続・会話記録の削除は `node test/agy-live.mjs <許可済みmodel>` で確認する。
 
 ## macOS・Linux
 
@@ -242,6 +258,7 @@ OS別の可否は `src/platform.mjs` で一元判定する。Windows MXCに依�
 | full-access（native継続） | ○ | ○ |
 | Codex read-only / workspace-write | ○（MXC） | ○（Codex標準sandbox） |
 | Claude read-only / workspace-write | ○（restricted＋専用MXCシェル） | ×（Claudeはfull-accessのみ） |
+| agy full-access / read-only | ○ | ○（権限規則はOSに依存しない。実機確認はWindowsのみ） |
 | brokered（`run_brokered_agent`・`isolation`） | ○ | ×（ツール・入力項目なし） |
 | `run_isolated_code`・`sandbox_status` | ○（MXC） | config で `sandbox.backend: "docker"` を明示した場合のみ |
 

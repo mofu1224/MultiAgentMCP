@@ -169,7 +169,8 @@ export class ChildControl {
       const caps = agent.session?.capabilities;
       if (caps && req.model !== agent.model && !caps.modelSwitch)
         throw new Error("この実行先は会話中のモデル変更に未対応です。新しい会話を開始してください");
-      if (caps && req.effort !== agent.effort && !caps.effortSwitch)
+      // Effort非対応モデルの省略（undefined）と実行後の記録（null）は同じ「指定なし」として比べる。
+      if (caps && (req.effort ?? null) !== (agent.effort ?? null) && !caps.effortSwitch)
         throw new Error("この実行先は会話中のEffort変更に未対応です。新しい会話を開始してください");
     }
     const history = agent?.history || "";
