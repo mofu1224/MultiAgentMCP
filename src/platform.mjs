@@ -5,6 +5,7 @@
 // | full-access（native継続）     | ○       | ○           | 公式CLIのapp-server / stream-json          |
 // | Codex read-only/workspace-write | ○（MXC）| ○（CLI標準sandbox） | codex execの標準sandbox             |
 // | Claude read-only/workspace-write | ○     | ×           | シェルを専用MXCシェル（Windows専用）へ委譲  |
+// | agy full-access/read-only     | ○       | ○           | agyの権限規則（OS非依存。workspace-writeは全OSで非対応） |
 // | brokered                     | ○       | ×           | 操作子がMXC前提                            |
 // | run_isolated_code            | ○（MXC）| Docker明示設定時のみ | 既定のMXCが無い                      |
 

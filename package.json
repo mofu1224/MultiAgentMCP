@@ -1,7 +1,7 @@
 {
   "name": "multiagentmcp",
-  "version": "1.1.0",
-  "description": "Codex/Claude Codeなどのサブエージェントを親エージェントから制御するstdio MCPサーバー",
+  "version": "1.2.0",
+  "description": "Codex/Claude Code/Antigravity CLIなどのサブエージェントを親エージェントから制御するstdio MCPサーバー",
   "main": "src/server.mjs",
   "scripts": {
     "test": "node --test --test-timeout=60000 test/*.test.mjs",
@@ -15,6 +15,7 @@
     "multi-agent",
     "codex",
     "claude",
+    "antigravity",
     "stdio"
   ],
   "author": "mofu1224",

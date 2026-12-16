@@ -4,7 +4,7 @@
 
 本サーバーは信頼できるローカルMCPクライアント向けのstdioツールです。ネットワーク公開・複数利用者間の分離を目的としていません。設定ファイルと追加プロバイダーモジュールは信頼された利用者だけが変更してください。
 
-permission省略時の既定はfull-accessです。full-accessの子はOSユーザー権限の範囲でホストのファイル・認証・通信へアクセスでき、cwdは保護境界ではありません。許可リスト・同時実行枠はこの子に対する運用制御であり、悪意ある子が別のCLIを起動する等の迂回を防ぐものではありません。管理者昇格は行いません。受付回数の上限は既定で無く（2026-11-15 ユーザー判断）、configの `maxCallsPerRoot` で任意に設定できます。数えるのはMCPターン単位で、子CLI内部の推論回数・料金の上限ではありません。暴走の防止は、子からの再委譲を止める仕組み（Codexの追加エージェント・ユーザーMCPの無効化、Claudeの空MCP、呼出し深さの固定）に依存します。
+permission省略時の既定はfull-accessです。full-accessの子はOSユーザー権限の範囲でホストのファイル・認証・通信へアクセスでき、cwdは保護境界ではありません。許可リスト・同時実行枠はこの子に対する運用制御であり、悪意ある子が別のCLIを起動する等の迂回を防ぐものではありません。管理者昇格は行いません。受付回数の上限は既定で無く（2026-11-15 ユーザー判断）、configの `maxCallsPerRoot` で任意に設定できます。数えるのはMCPターン単位で、子CLI内部の推論回数・料金の上限ではありません。暴走の防止は、子からの再委譲を止める仕組み（Codexの追加エージェント・ユーザーMCPの無効化、Claudeの空MCP、agyのMCPツール拒否、呼出し深さの固定）に依存します。
 
 macOSにはMXCが無いため、brokered・Claudeの制限権限・既定の隔離実行を公開しません（`src/platform.mjs`）。macOSには敵対的な子を分離する経路が無く、Codexの制限権限はCodex標準sandboxだけに依存します。
 
@@ -19,6 +19,8 @@ macOSにはMXCが無いため、brokered・Claudeの制限権限・既定の隔�
 親は許可済みモデル・Effortを明示指定し、ツールを使う子には作業場所も指定します。権限の省略はfull-accessへ正規化してから検証し、待機後にも同じ規則で再検証します。未許可・不明情報での暗黙フォールバックはしません。brokeredでは権限の省略・full-accessを矛盾として拒否します。ローカル設定でfull-accessを許可権限から外した場合は省略時も拒否します。
 
 full-access会話は実行先ごとの常駐プロセス（Codex `app-server` のephemeralスレッド、Claude `stream-json` ＋ `--no-session-persistence`）で継続し、会話本文をディスクへ保存しない設定で起動します。開始時に実行先が報告した実効モデル・権限（Codexはsandbox・承認・ephemeralも）を照合し、不一致なら開始しません。Claudeの実効Effortは実行先から報告されないため「未報告」と表示します。子プロセス内の履歴は会話の終了・サーバー終了でプロセスと共に破棄されます。Codexのfull-access子には、ユーザー設定のMCPサーバー（本MCP自身・画面操作系を含む）・プラグイン・アプリ・computer use・フック・通知を持ち込みません（Claudeは空MCP）。作業場所の範囲（`allowedCwdRoots`）は既定で制限なしです。
+
+agy（Antigravity CLI）は公式のヘッドレスprint modeだけで呼び出し、ACP・ローカルの言語サーバー・認証情報には触れません。agyのヘッドレス実行は承認待ちの操作を確認なしで通すため、制限はセッション限定の権限規則（deny）だけに依存します。full-accessは `mcp(*)` を拒否し、read-onlyは `write_file(*)`・`command(*)`・`mcp(*)`・`execute_url(*)` を拒否します（利用者のpermissionsは保持して合成）。起動前に生成なしの `/permissions` で拒否規則を確認し、起動直後のinitで実効モデル・権限モードを照合します。これはCLIの権限規則であり、OS隔離ではありません。ファイル読取とWeb取得は制限せず、workspace-writeとbrokeredは提供しません。agyは会話をディスクへ保存するため、子の終了後にその会話（公式の `conversations clean`）と `brain/<ID>` を削除しますが、agyが持つ他の内部データまでは保証しません。
 
 Codexは指定sandboxと `approval_policy="never"`、`agents.enabled=false`、ユーザー設定・rulesの読込抑止を使い、WindowsではMXCを明示します。Claudeはrestricted・限定したファイルツール・設定ソース空・フック等の無効化・承認プロンプトなしで起動します。直接Bash/PowerShellや追加エージェントを公開せず、専用MCPのrun_commandだけをMXCへ接続します。管理者ポリシーは解除しません。
 

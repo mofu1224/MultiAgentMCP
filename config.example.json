@@ -2,6 +2,7 @@
   "providers": {
     "codex": { "type": "codex-cli" },
     "claude": { "type": "claude-cli" },
+    "agy": { "type": "agy-cli" },
     "openrouter": { "type": "openai-compatible", "enabled": false, "baseUrl": "https://openrouter.ai/api/v1", "apiKeyEnv": "OPENROUTER_API_KEY", "effortParam": null },
     "ollama": { "type": "openai-compatible", "enabled": false, "baseUrl": "http://localhost:11434/v1", "effortParam": null }
   },

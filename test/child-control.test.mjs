@@ -89,7 +89,7 @@ test("runtime: 遮断後は開始を拒否し、後片付けの放棄を報告�
 function permit() {
   writeFileSync(process.env.MAMCP_ALLOWLIST, JSON.stringify({ providers: {
     alpha: { models: { m1: { efforts: ["low", "high"] }, m2: { efforts: ["low"] } } },
-    beta: { models: { m1: { efforts: ["low"] }, m2: { efforts: ["low"] } } },
+    beta: { models: { m1: { efforts: ["low"] }, m2: { efforts: ["low"] }, plain: { efforts: "*" } } },
   } }));
 }
 
@@ -158,7 +158,7 @@ function setupControl({ maxLiveSessions = 2, maxConcurrent = 2, interruptGraceMs
   const providers = { alpha: fakeProvider("alpha", log), beta: fakeProvider("beta", log) };
   const registry = {
     get: id => { if (!providers[id]) throw new Error("unknown"); return providers[id]; },
-    findModel: async (_p, id) => ({ model: { id, efforts: ["low", "high"] }, error: null }),
+    findModel: async (_p, id) => ({ model: { id, efforts: id === "plain" ? [] : ["low", "high"] }, error: null }),
   };
   const runner = new Runner(cfg, registry, new RunLog(path.join(dir, `logs-${Math.random()}`)));
   const control = new ChildControl(runner, { maxLiveSessions, interruptGraceMs,
@@ -195,6 +195,18 @@ test("native継続: 同じ子へ新しい入力だけを送り、過去入力を
     assert.equal(log.sessions[0].closed, true);
     assert.equal(control.registry.total, 0);
   }
+});
+
+test("native継続: Effort非対応モデルではeffort省略のまま継続でき、Effort変更と誤判定しない", async () => {
+  const { control, cwd } = setupControl();
+  const first = control.start({ provider: "beta", model: "plain", task: "FIRST", cwd });
+  assert.equal((await control.wait(first.jobId)).status, "succeeded");
+  const second = control.start({ provider: "beta", model: "plain", task: "SECOND", cwd, conversation_id: first.conversationId });
+  const r2 = await control.wait(second.jobId);
+  assert.equal(r2.status, "succeeded", r2.error);
+  assert.throws(() => control.start({ provider: "beta", model: "plain", effort: "low", task: "X", cwd, conversation_id: first.conversationId }),
+    /Effort変更に未対応/);
+  await control.close(first.conversationId);
 });
 
 test("同時ターン・provider/cwd/権限/隔離方式の変更を拒否し、未対応のモデル切替も拒否する", async () => {

@@ -4,6 +4,7 @@
 - 最初にlist_providers/get_policy/list_modelsを確認する。モデル名やEffort候補を記憶で決めず、取得成功した一覧の許可済みモデルとallowedEffortsから選ぶ。許可リストを親や子が書き換えて枠を広げない。
 - モデル・Effortは親が作業難易度と必要機能から選び、provider/model/effortを毎回明示する。目安: 狭い検索・要約・単純確認は許可範囲の低めのEffort、局所修正・テスト追加・通常実装は中程度、設計・多モジュール変更・原因不明の不具合は必要能力を満たすモデルと高めのEffort。名前だけで性能・費用を断定せず、ユーザー指定・取得した能力情報を優先する。条件を満たす候補が無ければ不足を報告し、未許可値で補わない。
 - permission省略はfull-access（信頼する子向け。OSユーザー権限の範囲で標準の編集・シェルを使い、cwdは保護境界ではない）。読取だけならread-only、作業場所内の編集だけならworkspace-writeを明示する。敵対的・非信頼の子にはrun_brokered_agent（permissionはread-only/workspace-writeを必須指定、full-accessとは併用不可）を使う。親自身の権限やユーザー承認を超える委譲、公開・破壊・課金操作の承認を子への委譲で代替することは禁止。
+- agy（Antigravity CLI）はモデルIDがEffortを含むためeffortを省略する。対応権限はfull-accessとread-onlyだけ（workspace-write・brokeredは非対応）。会話中のモデル変更はできず、取消した会話は継続できない。
 - ツールを使う子はcwdを明示する。子の会話は別であり、必要な目的・担当範囲・制約・完了条件だけをrole/context/filesで渡す。秘密情報や不要な会話全体を渡さない。
 - 独立した仕事だけを並列化する。同じファイルへの並列編集を避け、必要に応じて作業場所や担当ファイルを分ける。行き詰まった場合のモデル/Effort変更は親が判断する。
 - 通常はstart_agentでバックグラウンド開始し、親は別作業またはwait_agents（job_ids指定）で待つ。完了後にget_agentを既定設定で一度取得する。進捗の反復取得はしない。短い同期処理はrun_agent/run_agents_parallelも使える。

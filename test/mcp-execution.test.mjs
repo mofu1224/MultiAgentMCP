@@ -23,7 +23,7 @@ test("MCP経由で許可済み指定を実行し、許可取消・未指定を�
     }
   });`);
   writeFileSync(config, JSON.stringify({
-    providers: { codex: { enabled: false }, claude: { enabled: false }, fixture: { module: fixture } },
+    providers: { codex: { enabled: false }, claude: { enabled: false }, agy: { enabled: false }, fixture: { module: fixture } },
     dataDir: path.join(dir, "data"), policy: { allowedCwdRoots: [dir] },
   }));
   writeFileSync(allow, JSON.stringify({ providers: { fixture: { models: { chosen: { efforts: ["deep"] } } } } }));
@@ -202,7 +202,7 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
     },
   });`);
   writeFileSync(config, JSON.stringify({
-    providers: { codex: { enabled: false }, claude: { enabled: false }, fixture: { module: fixture } },
+    providers: { codex: { enabled: false }, claude: { enabled: false }, agy: { enabled: false }, fixture: { module: fixture } },
     dataDir: path.join(dir, "data"), policy: { allowedCwdRoots: [dir] },
   }));
   writeFileSync(allow, JSON.stringify({ providers: { fixture: { models: { chosen: { efforts: ["deep"] } } } } }));

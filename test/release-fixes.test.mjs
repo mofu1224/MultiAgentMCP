@@ -37,7 +37,7 @@ test("許可選択: 非表示の許可を失わず、巨大・範囲外の番号
   const provider = path.join(dir, "selector-provider.mjs");
   writeFileSync(provider, `export default id => ({ id, type: "fake", capabilities: { tools: false, fileAccess: false, permissions: ["read-only"] },
     available: async () => ({ok:true}), listModels: async () => [{id:"visible",efforts:[]},{id:"hidden",hidden:true,efforts:[]}] });`);
-  writeFileSync(config, JSON.stringify({ providers: { codex: { enabled: false }, claude: { enabled: false }, fixture: { module: provider } }, dataDir: path.join(dir, "selector-data") }));
+  writeFileSync(config, JSON.stringify({ providers: { codex: { enabled: false }, claude: { enabled: false }, agy: { enabled: false }, fixture: { module: provider } }, dataDir: path.join(dir, "selector-data") }));
   writeFileSync(allow, JSON.stringify({ providers: { fixture: { models: { visible: { efforts: "*" }, hidden: { efforts: "*" } } } } }));
   const result = await runProcess({ command: process.execPath, args: [path.resolve("src/select-models.mjs")],
     env: { MAMCP_CONFIG: config, MAMCP_ALLOWLIST: allow }, stdin: "1-99999999999999999999\n\n", timeoutMs: 10000 });

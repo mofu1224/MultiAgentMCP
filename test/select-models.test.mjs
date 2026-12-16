@@ -22,7 +22,7 @@ function setup(t, chosenEfforts = ["low", "medium"]) {
     ],
   });`);
   writeFileSync(config, JSON.stringify({
-    providers: { codex: { enabled: false }, claude: { enabled: false }, demo: { module: fixture } },
+    providers: { codex: { enabled: false }, claude: { enabled: false }, agy: { enabled: false }, demo: { module: fixture } },
     dataDir: path.join(dir, "data"),
   }));
   const initial = JSON.stringify({ providers: { demo: {

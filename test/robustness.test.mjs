@@ -233,7 +233,7 @@ test("MCP: 壊れたプロバイダーがあっても起動し、壊れた許可
   writeFileSync(bad, "export default () => { throw new Error('broken provider'); };");
   const config = path.join(dir, "mcp-config.json");
   writeFileSync(config, JSON.stringify({ dataDir: path.join(dir, "mcp-data"),
-    providers: { codex: { enabled: false }, claude: { enabled: false }, good: { module: good }, bad: { module: bad } } }));
+    providers: { codex: { enabled: false }, claude: { enabled: false }, agy: { enabled: false }, good: { module: good }, bad: { module: bad } } }));
   writeFileSync(allow, JSON.stringify({ providers: { good: { models: { m: { efforts: "*" } } } } }));
   const client = new Client({ name: "robustness", version: "1" });
   try {

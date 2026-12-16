@@ -5,9 +5,9 @@ type: guide
 
 [日本語（詳細仕様）](README.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
-A local **stdio MCP server** for delegating tasks to Codex CLI, Claude Code, or a configured OpenAI-compatible text API. The parent chooses a user-approved model and effort for each task. Model identifiers are discovered at runtime, not hard-coded.
+A local **stdio MCP server** for delegating tasks to Codex CLI, Claude Code, Google Antigravity CLI (`agy`), or a configured OpenAI-compatible text API. The parent chooses a user-approved model and effort for each task. Model identifiers are discovered at runtime, not hard-coded.
 
-This is an independent project, not an official OpenAI or Anthropic product. Use the official CLIs, your own authentication, and comply with each service's terms and usage limits.
+This is an independent project, not an official OpenAI, Anthropic, or Google product. Use the official CLIs, your own authentication, and comply with each service's terms and usage limits.
 
 ## Safety first
 
@@ -15,6 +15,7 @@ This is an independent project, not an official OpenAI or Anthropic product. Use
 
 - `read-only` / `workspace-write`: provider-native restrictions, not a sandbox around the CLI itself.
 - `isolation: "brokered"`: Windows-only inference/credential separation with MXC execution. Requires an explicit restricted permission. No fallback to unrestricted execution.
+- Antigravity CLI (`agy`) supports `full-access` and `read-only` only. See [Antigravity CLI](#antigravity-cli-agy).
 - macOS/Linux do not expose brokered execution or restricted Claude execution. Standalone isolated code tools are available there only when Docker is explicitly configured.
 - Models and efforts require local user approval. No automatic model substitution or generation retry.
 - Shared concurrency is limited to three runs using the same `dataDir` on one machine. It is not a billing cap or a security boundary against a malicious full-access child.
@@ -109,7 +110,24 @@ Results omit progress and execution details by default. Use `include_events: tru
 
 Optional: copy `config.example.json` to `config.json`. Relative `dataDir` and `allowedCwdRoots` paths resolve from the installation directory. An empty `allowedCwdRoots` means unrestricted working directories, but disables host-side `files` attachments.
 
+### Antigravity CLI (agy)
+
+`agy` is called only through its official headless print mode (`--input-format stream-json --output-format stream-json`), with the prompt sent as one JSON line on stdin. The ACP server, the local language server, and stored credentials are not used. Verified with agy 1.5.31.
+
+- **Models**: taken from `agy models` (for example `gemini-4-neon-high`). The model ID already encodes the reasoning effort, so omit `effort`; specifying one is rejected.
+- **full-access**: starts with `--dangerously-skip-permissions` and a session-only `--settings` rule that denies `mcp(*)`, so the child cannot re-delegate to this MCP or drive desktop-control MCP servers. Conversations continue natively in the same process; switching models mid-conversation is not supported.
+- **read-only**: approvals are not skipped, and `write_file(*)`, `command(*)`, `mcp(*)`, and `execute_url(*)` are denied. Live tests confirmed that edits, notebook edits, writes by subagents, shell commands, MCP tool calls, and browser actions are denied. File reads and web fetches are not restricted. This is the CLI's permission system, not OS isolation.
+- **workspace-write** and **brokered** are not supported. Headless agy runs approve pending operations without asking, and deny rules take precedence over allow rules, so “write only inside the workspace” cannot be expressed.
+- **Verification**: before launch, a generation-free `agy -p /permissions` run checks that the deny rules are in effect; the `init` event must report the requested model and permission mode, otherwise no input is sent.
+- **Your settings**: `permissions` from `~/.gemini/antigravity-cli/settings.json` are preserved and merged. An unparsable file prevents launch. Other user settings (skills, rules, defaults) still load.
+- **History**: agy saves conversations on disk. After the child exits, its conversation is deleted with `agy conversations clean -y <id>` (including subagents), and the remaining `brain/<id>` folders are removed. Failures are returned as warnings. Other internal agy data is not covered.
+- **Cancellation**: agy has no turn interrupt in this mode, so cancelling terminates the child and the conversation cannot continue.
+
+### OpenAI-compatible APIs
+
 For OpenAI-compatible APIs, configure `baseUrl` and, if needed, `apiKeyEnv` (an environment variable **name**, never a key value). If `/models` does not report effort choices, configure verified `modelEfforts` or `efforts`, or use `effortParam: null` to explicitly disable effort. Unknown effort support is rejected.
+
+### Updates
 
 After active jobs finish, stop this MCP connection. Check `git status --short` and preserve any edits. In a clean clone, run `git pull --ff-only`, `npm ci --ignore-scripts`, the tests, release checks, and installation verification above, then reconnect. Re-register if the clone or Node executable moved. Preserve `config.json`, `allowlist.json`, and `data/`; never publish them. Run logs contain metadata, not prompts or responses, but remain private operational data.
 
@@ -123,6 +141,6 @@ npm run check:release     # Syntax, lock, Git source boundaries, licenses, local
 npm run test:smoke        # Optional: real CLI model discovery, no generation
 ```
 
-Real-model tests are separate, consume service usage, and are not run in CI. Passing automated tests does not guarantee live-model availability or compatibility with future CLI versions. Platform restrictions are documented in the Japanese README.
+Real-model tests are separate, consume service usage, and are not run in CI (for agy: `node test/full-access-live.mjs agy <model> -` and `node test/agy-live.mjs <model>`). Passing automated tests does not guarantee live-model availability or compatibility with future CLI versions. Platform restrictions are documented in the Japanese README.
 
 Licensed under [Apache-2.0](LICENSE). Codex-derived lifecycle code retains its source attribution and upstream notices in [third_party/codex](third_party/codex/README.md) and [NOTICE](NOTICE). External CLIs and dependencies retain their respective licenses.
