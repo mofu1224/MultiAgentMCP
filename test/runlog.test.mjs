@@ -19,7 +19,7 @@ test("実行ログには本文・エラー本文・作業パス・未知のフ�
     assert.equal(readFileSync(log.file, "utf8").includes("PRIVATE"), false);
     assert.equal(log.summary()[0].usage.input_tokens, 42);
     assert.equal(log.read()[0].status, "failed");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test("実行ログは上限を超えると新しい側だけを残し、無制限に増えない", () => {
@@ -31,5 +31,5 @@ test("実行ログは上限を超えると新しい側だけを残し、無制�
     const ids = log.read().map(r => r.runId);
     assert.equal(ids.at(-1), "r99");
     assert.ok(!ids.includes("r0"));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });

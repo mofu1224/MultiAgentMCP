@@ -22,7 +22,6 @@ export class Runner {
       maxConcurrent: Math.min(cfg.policy.maxConcurrent, CONTROL.maxConcurrent),
       maxCalls: cfg.policy.maxCallsPerRoot ?? 0, // 0 = 上限なし
     });
-    this.ajv = new Ajv({ allErrors: false, strict: true, ownProperties: true });
     this.broker = new BrokeredAgent({ protectedPaths: protectedBrokerPaths(cfg) });
     // config で指定したAPIキー用の環境変数（openai-compatible の apiKeyEnv 等）は子CLIへ継承しない（値undefinedは起動時に除去される）。
     this.hiddenEnv = Object.fromEntries(Object.values(cfg.providers || {})
@@ -143,7 +142,7 @@ export class Runner {
     if (req.json_schema && !provider.capabilities.jsonSchema) return { error: `${req.provider} は json_schema に非対応` };
     let outputValidator;
     if (req.json_schema) {
-      try { outputValidator = this.ajv.compile(req.json_schema); }
+      try { outputValidator = compileSchema(req.json_schema); }
       catch { return { error: "json_schemaが不正または未対応です" }; }
     }
     const blocked = isolationError(provider);
@@ -176,6 +175,8 @@ export class Runner {
         fp = realpathSync(fp);
         if (!withinRoots(fp, this.cfg.policy.allowedCwdRoots)) { warnings.push(`ファイル範囲外のため除外: ${fp}`); continue; }
         const st = statSync(fp);
+        // FIFO・デバイス等は大きさが0と報告され、同期読取りでイベントループを止めるため読まない。
+        if (!st.isFile()) { warnings.push(`通常ファイルではないため除外: ${fp}`); continue; }
         if (st.size > this.cfg.policy.maxFileBytes) { warnings.push(`サイズ超過のため除外: ${fp}`); continue; }
         parts.push(`# ファイル: ${fp}\n\`\`\`\n${readFileSync(fp, "utf8")}\n\`\`\``);
       } catch (e) { warnings.push(`ファイル読込失敗: ${fp} (${e.message})`); }
@@ -287,6 +288,11 @@ export class Runner {
   }
 }
 
+// 実行ごとに使い捨てのAjvで検証関数を作る。共有インスタンスはコンパイル済みSchemaを保持し続けて常駐中にメモリが増え、
+// 同じ$idのSchemaを2回目以降「登録済み」として拒否するため。
+function compileSchema(schema) {
+  return new Ajv({ allErrors: false, strict: true, ownProperties: true }).compile(schema);
+}
 function hash(s) { return createHash("sha256").update(s).digest("hex").slice(0, 16); }
 function safeJson(s) { try { return s ? JSON.parse(s) : null; } catch { return null; } }
 function withinRoots(p, roots) {

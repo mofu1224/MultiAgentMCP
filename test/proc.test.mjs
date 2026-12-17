@@ -18,7 +18,7 @@ test("Windowsでは拡張子よりPATHのディレクトリ順を優先する", 
     assert.deepEqual(resolveCommand("path-test"), { file: path.join(first, "path-test.cmd"), shell: true });
   } finally {
     process.env.PATH = previous;
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -32,7 +32,7 @@ test("Windowsの拡張子付き指定を解決し、見つからなかったコ�
     assert.deepEqual(resolveCommand("mamcp-new.exe"), { file: path.join(root, "mamcp-new.exe"), shell: false });
   } finally {
     process.env.PATH = previous;
-    rmSync(root, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -43,7 +43,7 @@ test("未知のcmdラッパーでメタ文字のある引数を展開・実行�
     writeFileSync(command, "@echo off\r\necho %*\r\n");
     for (const arg of ['%PATH%', 'a\" & whoami', "a\nwhoami"])
       await assert.rejects(runProcess({ command, args: [arg] }), /安全に表現/);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test("環境変数の継承を無効化でき、親の秘密値を子へ渡さない", async () => {
@@ -66,7 +66,7 @@ test("npmのcmdラッパーはシェルを介さずJSON・引用符・環境変�
     const result = await runProcess({ command, args });
     assert.equal(result.code, 0);
     assert.deepEqual(JSON.parse(result.stdout), args);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test("取消は実際に起動した子孫プロセスも終了する", async () => {
@@ -104,7 +104,7 @@ test("取消は実際に起動した子孫プロセスも終了する", async ()
       ? spawnSync("ps", ["-o", "pid=,ppid=,pgid=,stat=", "-p", String(childPid)], { encoding: "utf8" }).stdout?.trim()
       : "";
     assert.equal(alive, false, `取消後の子孫プロセス状態: ${state}`);
-  } finally { ctrl.abort(); rmSync(root, { recursive: true, force: true }); }
+  } finally { ctrl.abort(); rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test("ネイティブexeのnpmラッパーもcmdの8191文字制限を経由しない", { skip: process.platform !== "win32" }, async () => {
@@ -117,5 +117,5 @@ test("ネイティブexeのnpmラッパーもcmdの8191文字制限を経由し�
     const result = await runProcess({ command, args: ["-e", "console.log(process.argv[1].length)", "x".repeat(12000)] });
     assert.equal(result.code, 0);
     assert.equal(result.stdout.trim(), "12000");
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });

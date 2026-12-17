@@ -1,8 +1,8 @@
 // 非信頼JavaScriptの実行専用。モデルCLI自身の認証・通信の隔離とは別機能。
 import { randomUUID } from "node:crypto";
 import { acquireShared } from "./coordinator.mjs";
-import { runProcess, resolveCommand } from "./proc.mjs";
-import { mkdtempSync, rmSync } from "node:fs";
+import { runProcess, resolveCommand, removeTempDir } from "./proc.mjs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -50,7 +50,7 @@ export class Sandbox {
         return r.code === 0 && r.stdout.trim() === "MXC_OK"
           ? { ok: true, backend: "mxc", network: false, filesystem: "minimal-and-workspace" }
           : { ok: false, reason: "MXCの制限付き起動に失敗しました。弱い方式へ切り替えません", detail: r.stderr.slice(-1000) };
-      } finally { rmSync(dir, { recursive: true, force: true }); }
+      } finally { removeTempDir(dir); }
     }
     if (this.backend !== "docker") return { ok: false, reason: "未知の隔離バックエンドです" };
     if (!resolveCommand(this.command)) return { ok: false, reason: "Dockerが見つかりません。ホスト実行へはフォールバックしません" };
@@ -67,7 +67,7 @@ export class Sandbox {
       try {
         return await this.runCommand({ code, cwd: dir, executable: process.execPath, args: ["--max-old-space-size=64", "-"], timeoutMs: timeout_ms },
           { signal, onProgress });
-      } finally { rmSync(dir, { recursive: true, force: true }); }
+      } finally { removeTempDir(dir); }
     }
     // サーバー終了時に取消・コンテナ削除・枠解放まで待てるよう、Docker実行も active に登録する。
     const ctrl = new AbortController();

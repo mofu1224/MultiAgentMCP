@@ -3,7 +3,7 @@
 // 取消は制御要求 interrupt。モデル変更はset_model、Effort変更は未対応。
 import { randomUUID } from "node:crypto";
 import { spawnLongLived } from "../proc.mjs";
-import { awaitTurn, lineReader } from "./session.mjs";
+import { awaitTurn, lineReader, cancelledBeforeInput } from "./session.mjs";
 import { sameClaudeModel } from "../providers/claude-models.mjs";
 
 export function buildClaudeStreamArgs({ model, effort }) {
@@ -116,11 +116,14 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
       if (current) throw new Error("同じ会話で同時ターンは実行できません");
       if (dead || !proc.alive) { const reason = dead || "claudeが終了しています"; return { ok: false, error: reason, broken: reason }; }
       if (turnEffort !== effort) return { ok: false, error: "この実行先は会話中のEffort変更に未対応です" };
+      if (signal?.aborted) return cancelledBeforeInput(); // 取消済みのターンの入力を子へ送らない
       if (turnModel !== activeModel) {
         const switched = await control({ subtype: "set_model", model: turnModel });
         if (switched.subtype !== "success" || !sameClaudeModel(switched.response?.model, turnModel))
           return { ok: false, error: `モデルを切り替えられませんでした（${switched.error || switched.subtype}）。会話は以前のモデルのままです` };
         activeModel = turnModel;
+        // 切替の応答待ちの間に取り消された場合も入力を送らない（切替済みのモデルは次のターンで使う）。
+        if (signal?.aborted) return cancelledBeforeInput();
       }
       let resolveEnded, rejectEnded;
       const ended = new Promise((resolve, reject) => { resolveEnded = resolve; rejectEnded = reject; });

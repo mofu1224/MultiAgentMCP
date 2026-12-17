@@ -33,7 +33,7 @@ test("上限を設定した場合は複数実行器で予算と枠を共有し�
     assert.equal(b.status().accepted, 1);
   } finally {
     a?.close(); b?.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -63,7 +63,7 @@ test("所有者が生きている実行枠は回収せず、所有プロセス�
     assert.ok(!b.status().leases.some(l => l.id === "dead"));
   } finally {
     b?.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -75,13 +75,17 @@ test("ハートビートが途絶えた枠は回収し、受付数は既定で�
     for (let i = 0; i < 40; i++) { a.reserve(`r${i}`); a.release(`r${i}`); } // 旧版の永続上限30を超えても受け付ける
     assert.equal(a.status().maxCalls, null);
     assert.equal(a.status().accepted, 40);
-    a.reserve("hung"); a.tryAcquire("hung");
+    // 更新が途絶えた所有者（別の実行器）の枠を回収する。自分が使用中の枠は更新途絶でも回収しない。
+    const hung = new Coordinator(dir, { maxConcurrent: 1, staleMs: 50, heartbeatMs: 3600000, alive: () => true });
+    hung.reserve("hung"); hung.tryAcquire("hung");
     await new Promise(r => setTimeout(r, 120));
+    assert.equal(hung.status().occupied, 1, "使用中の自分の枠は回収しない");
     const s = a.status();
     assert.equal(s.occupied, 0);
     assert.equal(s.reclaimed, 1);
+    hung.close();
     a.close();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test("旧版のDBに残る永続上限30は引き継がない", async () => {
@@ -98,7 +102,7 @@ test("旧版のDBに残る永続上限30は引き継がない", async () => {
     c.reserve("x");
     assert.equal(c.status().accepted, 31);
     c.release("x"); c.close();
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test("独立したOSプロセス間でも受付予算を原子的に確保する", async () => {
@@ -137,7 +141,7 @@ test("独立したOSプロセス間でも受付予算を原子的に確保する
     assert.equal(status.accepted, 4);
     assert.equal(status.occupied, 0);
     assert.equal(status.queued, 0);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test("同じ実行枠の追加推論も永続予算へ課金し、上限で拒否する", async () => {
@@ -151,5 +155,5 @@ test("同じ実行枠の追加推論も永続予算へ課金し、上限で拒�
     assert.equal(c.status().occupied, 1);
     assert.throws(() => c.charge(), /上限/);
     c.release("job");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });

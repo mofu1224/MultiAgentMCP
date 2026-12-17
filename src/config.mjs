@@ -1,5 +1,6 @@
 // 設定の読込。config.json（任意）を既定値へ深くマージする。パスはプロジェクト基準の相対で解決する。
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { readTextFile } from "./fsutil.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -48,7 +49,7 @@ function merge(a, b) {
 function readUserConfig(file) {
   if (!existsSync(file)) return {};
   let user;
-  try { user = JSON.parse(readFileSync(file, "utf8")); }
+  try { user = JSON.parse(readTextFile(file)); }
   catch (error) { throw new Error(`設定ファイルを読み込めません（${file}）: ${error.message}`); }
   if (!isPlainObject(user)) throw new Error(`設定ファイルの最上位はオブジェクトで指定してください（${file}）`);
   return user;

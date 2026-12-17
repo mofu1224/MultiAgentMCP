@@ -1,8 +1,8 @@
 // Codex CLI（ChatGPT サインイン）プロバイダー。モデル一覧は `codex debug models` から実行時取得する。
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { runProcess, resolveCommand } from "../proc.mjs";
+import { runProcess, resolveCommand, removeTempDir } from "../proc.mjs";
 import { opencodeInference } from "../inference-only.mjs";
 import { openCodexSession } from "../adapters/codex-app-server.mjs";
 import { FEATURES } from "../platform.mjs";
@@ -97,7 +97,7 @@ export default function create(id, cfg = {}) {
           proc: r,
         };
       } finally {
-        rmSync(dir, { recursive: true, force: true });
+        removeTempDir(dir);
       }
     },
   };

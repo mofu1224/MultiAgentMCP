@@ -28,21 +28,10 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
       approvalPolicy: params.approvalPolicy, cwd: params.cwd } });
   }
   if (method === "turn/start") {
-    const turnId = `native-${++turns}`;
-    const text = params.input.map(i => i.text).join("");
-    out({ id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
-    if (lastTurnId) out({ method: "turn/completed", params: { threadId: thread.id, turn: { id: lastTurnId, status: "completed", items: [] } } });
-    lastTurnId = turnId;
-    out({ method: "turn/started", params: { threadId: thread.id, turn: { id: turnId } } });
-    active = { id: turnId, ignore: text.includes("IGNORE") };
-    if (text.includes("HANG") || text.includes("IGNORE")) return;
-    memory.push(text);
-    if (text.includes("DIE_AFTER")) setTimeout(() => process.exit(3), 20); // 応答後、待機中に異常終了する
-    out({ method: "item/completed", params: { threadId: thread.id, turnId, item: { type: "commandExecution", exitCode: 0 } } });
-    out({ method: "item/completed", params: { threadId: thread.id, turnId, item: { type: "agentMessage", id: "a", text:
-      JSON.stringify({ turn: turns, model: params.model, effort: params.effort ?? null, inputItems: params.input.length, memory, schema: !!params.outputSchema }) } } });
-    out({ method: "thread/tokenUsage/updated", params: { threadId: thread.id, turnId, tokenUsage: { total: { totalTokens: 10 * turns } } } });
-    return finish(turnId, "completed");
+    // FAKE_TURN_START_DELAY_MS: 応答の遅いapp-server（turn/start応答前の取消）を模擬する。
+    const delay = Number(process.env.FAKE_TURN_START_DELAY_MS || 0);
+    if (delay) return void setTimeout(() => startTurn(id, params), delay);
+    return startTurn(id, params);
   }
   if (method === "turn/interrupt") {
     out({ id, result: {} });
@@ -51,3 +40,21 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   }
   if (id !== undefined) out({ id, error: { code: -32601, message: `unknown ${method}` } });
 });
+
+function startTurn(id, params) {
+  const turnId = `native-${++turns}`;
+  const text = params.input.map(i => i.text).join("");
+  out({ id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+  if (lastTurnId) out({ method: "turn/completed", params: { threadId: thread.id, turn: { id: lastTurnId, status: "completed", items: [] } } });
+  lastTurnId = turnId;
+  out({ method: "turn/started", params: { threadId: thread.id, turn: { id: turnId } } });
+  active = { id: turnId, ignore: text.includes("IGNORE") };
+  if (text.includes("HANG") || text.includes("IGNORE")) return;
+  memory.push(text);
+  if (text.includes("DIE_AFTER")) setTimeout(() => process.exit(3), 20); // 応答後、待機中に異常終了する
+  out({ method: "item/completed", params: { threadId: thread.id, turnId, item: { type: "commandExecution", exitCode: 0 } } });
+  out({ method: "item/completed", params: { threadId: thread.id, turnId, item: { type: "agentMessage", id: "a", text:
+    JSON.stringify({ turn: turns, model: params.model, effort: params.effort ?? null, inputItems: params.input.length, memory, schema: !!params.outputSchema }) } } });
+  out({ method: "thread/tokenUsage/updated", params: { threadId: thread.id, turnId, tokenUsage: { total: { totalTokens: 10 * turns } } } });
+  return finish(turnId, "completed");
+}

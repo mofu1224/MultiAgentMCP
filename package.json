@@ -1,6 +1,6 @@
 {
   "name": "multiagentmcp",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Codex/Claude Code/Antigravity CLIなどのサブエージェントを親エージェントから制御するstdio MCPサーバー",
   "main": "src/server.mjs",
   "scripts": {

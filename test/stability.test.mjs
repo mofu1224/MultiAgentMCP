@@ -18,7 +18,7 @@ const { RunLog } = await import("../src/runlog.mjs");
 const { Runner } = await import("../src/runner.mjs");
 const { loadConfig } = await import("../src/config.mjs");
 const { ChildControl } = await import("../src/child-control/control.mjs");
-after(() => rmSync(dir, { recursive: true, force: true }));
+after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 const posix = process.platform !== "win32";
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -246,7 +246,7 @@ test("Coordinator: 操作ごとに閉じる方式（Windows既定）はDBファ�
       const file = path.join(state, "control.sqlite");
       assert.equal(openHandles(file), persistent ? 1 : 0, `persistent=${persistent}`);
       if (!persistent) {
-        rmSync(state, { recursive: true, force: true }); // Windowsでは開いたファイルがあると失敗する操作
+        rmSync(state, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); // Windowsでは開いたファイルがあると失敗する操作
         c.reserve("b");
         assert.equal(c.tryAcquire("b"), true, "削除後も表を作り直して動く");
         assert.equal(c.status().accepted, 1);

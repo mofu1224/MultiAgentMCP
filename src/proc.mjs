@@ -1,6 +1,6 @@
 // プロセス実行の共通処理（Windows の .cmd/.ps1 解決・タイムアウト時のツリー終了）
 import { spawn, execFile, execFileSync } from "node:child_process";
-import { existsSync, readFileSync, accessSync, statSync, constants } from "node:fs";
+import { existsSync, readFileSync, accessSync, statSync, rmSync, constants } from "node:fs";
 import path from "node:path";
 
 const cache = new Map();
@@ -86,13 +86,27 @@ export function killTree(child, { sync = false } = {}) {
   }
 }
 
+/**
+ * 一時フォルダを削除する。Windowsで子孫がまだ使用中の場合などに失敗しても例外を投げず、
+ * finally節で実行結果を削除失敗の例外に置き換えない。削除できたかを返す。
+ */
+export function removeTempDir(dir) {
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); return true; }
+  catch (error) {
+    try { process.stderr.write(`[multi-agent-mcp] 一時フォルダを削除できませんでした: ${dir} (${error?.code || error?.message})\n`); } catch { /* stderrも閉じている */ }
+    return false;
+  }
+}
+
 /** npmラッパーを実体へ解決する。cmd.exeによる%展開・引用符変形と8191文字制限を避ける。 */
 export function resolveLaunch(command, args = []) {
   let resolved = resolveCommand(command);
   if (!resolved) throw new Error(`コマンドが見つかりません: ${command}`);
   if (resolved.shell && process.platform === "win32") {
     const wrapper = readFileSync(resolved.file, "utf8");
-    const match = wrapper.match(/"%_prog%"\s+"%dp0%\\(node_modules\\[^"\r\n]+\.(?:m?js|cjs))"\s+%\*/i);
+    // npmのラッパー（"%_prog%" "%dp0%\node_modules\…"）と、pnpm等のcmd-shim形式（"%~dp0\node.exe" "%~dp0\…\x.js"）。
+    const match = wrapper.match(/"%_prog%"\s+"%dp0%\\(node_modules\\[^"\r\n]+\.(?:m?js|cjs))"\s+%\*/i)
+      || wrapper.match(/"%~dp0\\?([^"%\r\n]+\.(?:m?js|cjs))"\s+%\*/i);
     const native = wrapper.match(/"%dp0%\\(node_modules\\[^"\r\n]+\.exe)"\s+%\*/i);
     if (match) {
       const script = path.resolve(path.dirname(resolved.file), match[1]);
@@ -129,6 +143,9 @@ function detachStdioAfterExit(child, graceMs) {
   child.once("exit", () => {
     timer = setTimeout(() => {
       state.detached = true;
+      // POSIXでは子が作ったプロセスグループに残る子孫を終了させ、切り離し後に追跡できない子孫を残さない
+      // （独自にグループ・セッションを作った子孫は対象外）。Windowsは終了済みの親からツリーを辿れない。
+      if (process.platform !== "win32") killTree(child);
       for (const stream of [child.stdin, child.stdout, child.stderr]) { try { stream?.destroy(); } catch { /* 閉鎖済み */ } }
     }, graceMs);
     timer.unref?.();

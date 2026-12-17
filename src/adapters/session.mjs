@@ -13,6 +13,9 @@
 //
 // 実行先固有のCLI/APIはアダプター内に閉じ込め、子制御はモデル推論・認証・ツールに結合しない。
 
+/** 入力を子へ送る前に取り消されたターンの結果（会話は壊れていないため継続できる）。 */
+export const cancelledBeforeInput = () => ({ ok: false, aborted: true, error: "入力を送る前に取り消されました" });
+
 /** 中断要求→猶予内に停止しなければ強制終了。どちらでも停止確認後に解決する。 */
 export function awaitTurn(ended, { signal, interrupt, kill, graceMs = 5000 }) {
   return new Promise(resolve => {
@@ -45,28 +48,44 @@ export function awaitTurn(ended, { signal, interrupt, kill, graceMs = 5000 }) {
  * 改行区切りJSONの読取り。壊れた行は無視せず呼出し側へ渡す。
  * 末尾に改行の無い最終行もストリーム終了時に渡す（結果行の取りこぼしでターンが終わらない状態を作らない）。
  * 1チャンクに多数の行があっても残りを毎行コピーしない。行処理の例外でサーバー全体を落とさない。
+ * 改行の無い長い行も新しいチャンクだけを走査する（全体の再走査・連結で行長の2乗の時間をかけない）。
+ * maxLineChars を超える行は捨てて診断を出す（文字列長の上限による例外でサーバー全体を落とさない）。
  */
-export function lineReader(stream, onLine) {
-  let buffer = "";
+export const MAX_LINE_CHARS = 64 * 1024 * 1024;
+export function lineReader(stream, onLine, { maxLineChars = MAX_LINE_CHARS } = {}) {
+  // 改行が来るまでのチャンクは連結せず配列に積む（連結した文字列の再走査・平坦化を毎チャンク行わない）。
+  let pending = [], pendingChars = 0, skipping = false;
   stream.setEncoding("utf8");
+  const diagnose = message => { try { process.stderr.write(`[multi-agent-mcp] ${message}\n`); } catch { /* stderrも閉じている */ } };
   const emit = raw => {
     const line = raw.trim();
     if (!line) return;
     try { onLine(line); }
-    catch (error) { process.stderr.write(`[multi-agent-mcp] 行の処理に失敗しました: ${error?.message || error}\n`); }
+    catch (error) { diagnose(`行の処理に失敗しました: ${error?.message || error}`); }
+  };
+  const hold = part => {
+    if (skipping || !part) return;
+    if (pendingChars + part.length > maxLineChars) {
+      diagnose(`上限（${maxLineChars}文字）を超える行を読み捨てました`);
+      pending = []; pendingChars = 0; skipping = true; // 次の改行まで読み捨てる
+      return;
+    }
+    pending.push(part); pendingChars += part.length;
   };
   stream.on("data", chunk => {
-    buffer += chunk;
     let start = 0, index;
-    while ((index = buffer.indexOf("\n", start)) >= 0) {
-      emit(buffer.slice(start, index));
+    while ((index = chunk.indexOf("\n", start)) >= 0) {
+      const part = chunk.slice(start, index);
+      if (skipping) skipping = false;
+      else if (pending.length) { pending.push(part); emit(pending.join("")); pending = []; pendingChars = 0; }
+      else emit(part);
       start = index + 1;
     }
-    if (start) buffer = buffer.slice(start);
+    hold(start ? chunk.slice(start) : chunk);
   });
   stream.on("end", () => {
-    const rest = buffer;
-    buffer = "";
+    const rest = skipping ? "" : pending.join("");
+    pending = []; pendingChars = 0;
     emit(rest);
   });
 }
