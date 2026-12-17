@@ -9,7 +9,7 @@ process.env.MAMCP_ALLOWLIST = path.join(dir, "allow.json");
 const { Runner } = await import("../src/runner.mjs");
 const { loadConfig } = await import("../src/config.mjs");
 const { RunLog } = await import("../src/runlog.mjs");
-after(() => rmSync(dir, { recursive: true, force: true }));
+after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 const request = { provider: "test", model: "dynamic-model", effort: "deep", task: "task",
   permission: "read-only", cwd: dir };

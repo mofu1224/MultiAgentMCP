@@ -1,6 +1,7 @@
 import path from "node:path";
 import os from "node:os";
-import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { readTextFile, writeFileAtomic } from "./fsutil.mjs";
 import { pathToFileURL } from "node:url";
 import { ROOT } from "./config.mjs";
 import { runProcess, resolveCommand } from "./proc.mjs";
@@ -70,12 +71,10 @@ export function mergeServerConfig(existingText, key, entry) {
 export function registerConfigFile(target, root, node) {
   if (!existsSync(target.dir)) return "未導入のため対象外";
   const entry = { type: "stdio", command: node, args: [path.join(root, "src", "server.mjs")], ...target.extra };
-  const before = existsSync(target.file) ? readFileSync(target.file, "utf8") : "";
+  const before = existsSync(target.file) ? readTextFile(target.file) : "";
   const next = mergeServerConfig(before, target.key, entry); // 解析できない（JSONC等）場合は書き換えず失敗する
   if (next === before) return "登録済み（変更なし）";
-  const tmp = `${target.file}.${process.pid}.tmp`;
-  writeFileSync(tmp, next);
-  renameSync(tmp, target.file);
+  writeFileAtomic(target.file, next);
   return "登録成功";
 }
 

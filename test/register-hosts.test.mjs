@@ -52,5 +52,5 @@ test("VS Code Copilotの設定は既存サーバーを保って追加し、未�
 
     // 解析できない設定は書き換えない
     assert.throws(() => mergeServerConfig("{ // comment\n}", "servers", {}));
-  } finally { rmSync(home, { recursive: true, force: true }); }
+  } finally { rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });

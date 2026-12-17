@@ -15,7 +15,7 @@ function sandbox() {
   mkdirSync(path.join(home, "brain"), { recursive: true });
   mkdirSync(cwd);
   return { dir, home, cwd, log, calls: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(l => JSON.parse(l)) : [],
-    done: () => rmSync(dir, { recursive: true, force: true }) };
+    done: () => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
 }
 const provider = s => createAgyProvider("agy", { command: process.execPath, prefixArgs: [fixture], home: s.home });
 const turn = (session, turnId, prompt, extra = {}) => {

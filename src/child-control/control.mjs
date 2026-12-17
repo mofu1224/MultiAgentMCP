@@ -96,16 +96,21 @@ export class ChildControl {
   /** 常駐プロセスだけを解放する。会話は残し、継続要求には明確な理由を返す。 */
   #evict(agent, reason) {
     agent.closing = true;
-    agent.broken = reason;
-    agent.evicted = true;
-    agent.status.set({ status: AgentStatus.Shutdown });
-    this.evictions++;
-    const closing = this.#stopSession(agent, "evict").finally(() => {
-      agent.closing = false;
-      this.closingSessions.delete(closing);
-    });
-    this.closingSessions.add(closing);
-    return closing;
+    // 停止に失敗した子の再試行で、解放数を重ねて数えたり、先に記録した理由を上書きしたりしない。
+    agent.broken ||= reason;
+    if (!agent.evicted) { agent.evicted = true; this.evictions++; }
+    return this.#trackClosing(this.#stopSession(agent, "evict").then(result => {
+      // 停止を確認できない子は次の解放周期まで再試行しない（毎周期の強制終了と失敗記録を繰り返さない）。
+      if (result === "failed") agent.lastUsedAt = Date.now();
+      else agent.status.set({ status: AgentStatus.Shutdown });
+      return result;
+    }).finally(() => { agent.closing = false; }));
+  }
+  /** 停止中の子をshutdownと常駐枠の確保で待てるよう登録する。 */
+  #trackClosing(stopping) {
+    const tracked = stopping.finally(() => this.closingSessions.delete(tracked));
+    this.closingSessions.add(tracked);
+    return tracked;
   }
   #idleSessions() {
     return [...this.agents.values()].filter(a => (a.session || a.failedSession) && a.committed && !a.busy && !a.closing)
@@ -123,7 +128,12 @@ export class ChildControl {
   async #makeRoomForSession() {
     while (this.registry.total >= this.maxLiveSessions) {
       const oldest = this.#idleSessions()[0];
-      if (!oldest) return; // 全て実行中なら空けない（上限エラーを返す）
+      if (!oldest) {
+        // 自動解放・closeで停止中の子があれば、その終了で枠が空くのを待って再確認する。
+        if (!this.closingSessions.size) return; // 全て実行中なら空けない（上限エラーを返す）
+        await Promise.race(this.closingSessions).catch(() => {});
+        continue;
+      }
       const stopped = await this.#evict(oldest, `常駐上限（${this.maxLiveSessions}）のため、最も長く使われていない会話の子プロセスを解放しました`);
       if (stopped === "failed") return; // 停止未確認の子を上限外へ追い出さない
     }
@@ -428,7 +438,8 @@ export class ChildControl {
     if (agent.busy) throw new Error("実行中の会話は破棄できません。cancel_agentの後、終了確認してから閉じてください");
     if (agent.closing) throw new Error("この会話は終了処理中です");
     agent.closing = true;
-    const session = await this.#stopSession(agent, "close_conversation");
+    // shutdownが停止途中の子を待たずに終了したり、常駐枠を先に返したりしないよう登録する。
+    const session = await this.#trackClosing(this.#stopSession(agent, "close_conversation"));
     if (session === "failed") {
       agent.closing = false;
       agent.broken = "子プロセスの停止を確認できません";
@@ -460,8 +471,10 @@ export class ChildControl {
     clearInterval(this.idleTimer);
     for (const job of this.jobs.values()) if (!job.result) job.ctrl.abort();
     await Promise.allSettled([...this.jobs.values()].map(j => j.promise));
-    await Promise.allSettled([...this.agents.values()].map(agent => this.#stopSession(agent, "shutdown")));
-    await Promise.allSettled([...this.closingSessions]); // 自動解放中の子プロセスの終了も待つ
+    // 停止処理中（自動解放・close）の会話はその処理が枠の返却まで受け持つため、ここでは触れずに終了を待つ。
+    await Promise.allSettled([...this.agents.values()].filter(agent => !agent.closing)
+      .map(agent => this.#stopSession(agent, "shutdown")));
+    await Promise.allSettled([...this.closingSessions]); // 自動解放・close中の子プロセスの終了も待つ
     // 一時的な停止失敗（自動解放中の失敗を含む）は一度だけ再停止し、停止未確認の子を残しにくくする。
     await Promise.allSettled([...this.agents.values()].filter(agent => agent.failedSession)
       .map(agent => this.#stopSession(agent, "shutdown_retry")));

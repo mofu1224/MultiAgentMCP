@@ -1,9 +1,10 @@
 // ユーザーが許可したモデル・Effort（allowlist.json）。形式:
 // { "providers": { "<provider>": { "models": { "<modelId>": { "efforts": ["low", ...] | "*" } }, "reviewed": ["<modelId>", ...] } }, "updatedAt": "..." }
 // efforts が "*" のときはそのモデルの全Effortを許可。reviewed は選択画面で確認済みのモデル（新モデル検出用）。
-import { readFileSync, writeFileSync, existsSync, renameSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { ROOT } from "./config.mjs";
+import { readTextFile, writeFileAtomic } from "./fsutil.mjs";
 
 export const ALLOWLIST_FILE = process.env.MAMCP_ALLOWLIST ? path.resolve(process.env.MAMCP_ALLOWLIST) : path.join(ROOT, "allowlist.json");
 
@@ -11,7 +12,7 @@ export const ALLOWLIST_FILE = process.env.MAMCP_ALLOWLIST ? path.resolve(process
 export function loadAllowlist() {
   if (!existsSync(ALLOWLIST_FILE)) return { providers: {} };
   let data;
-  try { data = JSON.parse(readFileSync(ALLOWLIST_FILE, "utf8")); }
+  try { data = JSON.parse(readTextFile(ALLOWLIST_FILE)); }
   catch (error) { throw new Error(`許可リストを読み込めません（${ALLOWLIST_FILE}）: ${error.message}。select-modelsで保存し直してください`); }
   if (!data || typeof data !== "object" || Array.isArray(data)
       || (data.providers !== undefined && (!data.providers || typeof data.providers !== "object" || Array.isArray(data.providers))))
@@ -23,9 +24,7 @@ export function loadAllowlist() {
 /** 実行中のサーバーが書きかけを読まないよう、一時ファイルへ書いてから置き換える。 */
 export function saveAllowlist(a) {
   a.updatedAt = new Date().toISOString();
-  const tmp = `${ALLOWLIST_FILE}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(a, null, 2) + "\n");
-  renameSync(tmp, ALLOWLIST_FILE);
+  writeFileAtomic(ALLOWLIST_FILE, JSON.stringify(a, null, 2) + "\n");
 }
 
 /** @returns {{allowed:boolean, efforts:string[]|"*"|null}} */

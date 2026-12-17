@@ -32,12 +32,16 @@ export function processAlive(pid) {
 
 export class Coordinator {
   constructor(dir, { maxConcurrent = 3, maxCalls = 0, staleMs = STALE_MS, heartbeatMs = HEARTBEAT_MS, alive = processAlive,
-    persistent = process.platform !== "win32" } = {}) {
+    persistent = process.platform !== "win32", clock = Date.now } = {}) {
     mkdirSync(dir, { recursive: true });
     this.persistent = persistent;
     this.file = path.join(dir, "control.sqlite");
     this.staleMs = staleMs;
+    this.heartbeatMs = heartbeatMs;
     this.alive = alive;
+    this.clock = clock;
+    this.lastSeen = clock();
+    this.awakeSince = -Infinity;
     const limit = Number.isSafeInteger(maxCalls) && maxCalls > 0 ? maxCalls : 0; // 0 = 上限なし
     this.settings = { maxConcurrent, maxCalls: limit };
     this.db(() => {}); // 起動時に表を作り、設定を反映する（#connection）
@@ -137,14 +141,28 @@ export class Coordinator {
     });
   }
   #wakeReleaseWaiters() { for (const wake of [...this.#releaseWaiters]) wake(); }
+  /**
+   * 時計の飛び（スリープ・復帰など）を検出する。ハートビートは常に動くため、間隔の2倍を超えて
+   * 観測が途切れた場合はこのプロセスも停止していた。復帰直後は他プロセスもハートビートを更新できていない。
+   */
+  #observe(now) {
+    if (now - this.lastSeen > this.heartbeatMs * 2 || now < this.lastSeen) this.awakeSince = now;
+    this.lastSeen = now;
+  }
   /** 所有プロセスが存在しない枠と、ハートビートが途絶えた枠を回収する。回収数を返す。 */
   #reclaim(db) {
-    const now = Date.now();
+    const now = this.clock();
+    this.#observe(now);
+    // 復帰後、他プロセスがハートビートを更新できる期間（staleMs）が過ぎるまでは更新途絶で回収しない。
+    const staleReclaim = now - this.awakeSince > this.staleMs;
     let n = 0;
     for (const l of db.prepare("SELECT id, ownerPid, createdAt, heartbeat FROM leases").all()) {
+      const mine = l.ownerPid === process.pid;
+      // このインスタンスが使用中の枠は生きている（このコードが動いている）ため、更新途絶で回収しない。
+      if (mine && this.owned.has(l.id)) continue;
       const last = Date.parse(l.heartbeat || l.createdAt) || 0;
-      const dead = l.ownerPid !== process.pid && !this.alive(l.ownerPid);
-      if (dead || now - last > this.staleMs) { db.prepare("DELETE FROM leases WHERE id=?").run(l.id); n++; }
+      const dead = !mine && !this.alive(l.ownerPid);
+      if (dead || (staleReclaim && now - last > this.staleMs)) { db.prepare("DELETE FROM leases WHERE id=?").run(l.id); n++; }
     }
     return n;
   }
@@ -154,6 +172,7 @@ export class Coordinator {
   }
   /** このプロセスが現在使っている枠だけを更新する。解放に失敗した枠は更新せず再解放を試み、更新途絶で回収されるようにする。 */
   heartbeat() {
+    this.#observe(this.clock());
     try {
       this.db(db => {
         const del = db.prepare("DELETE FROM leases WHERE id=? AND ownerPid=?");

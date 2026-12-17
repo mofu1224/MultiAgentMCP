@@ -15,7 +15,7 @@ const { statusFromEvent, isFinal } = await import("../src/child-control/status.m
 const { Mailboxes } = await import("../src/child-control/mailbox.mjs");
 const { StatusChannel } = await import("../src/child-control/watch.mjs");
 const { AgentRuntime } = await import("../src/child-control/runtime.mjs");
-after(() => rmSync(dir, { recursive: true, force: true }));
+after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 async function until(fn, label = "条件") {

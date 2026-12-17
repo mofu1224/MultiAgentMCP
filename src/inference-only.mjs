@@ -1,8 +1,8 @@
 // 認証を持つホスト側の推論専用アダプター。モデルへツールを公開しない。
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { runProcess } from "./proc.mjs";
+import { runProcess, removeTempDir } from "./proc.mjs";
 import { ROOT } from "./config.mjs";
 import { Service } from "@opencode/client/service";
 import { sameClaudeModel } from "./providers/claude-models.mjs";
@@ -28,7 +28,7 @@ export async function claudeInference(req, command = "claude") {
     const ok = r.code === 0 && !r.timedOut && !!result && !result.is_error;
     return { ok, text: result?.result || "", usage: result?.usage || {}, modelUsed: req.model,
       ...(!ok && { error: r.timedOut ? "Claude推論専用呼び出しがタイムアウトしました" : "Claude推論専用呼び出しに失敗しました" }) };
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTempDir(dir); }
 }
 
 export async function opencodeInference(req, api) {

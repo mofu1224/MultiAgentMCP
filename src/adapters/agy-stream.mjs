@@ -11,7 +11,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { runProcess, spawnLongLived, killTree } from "../proc.mjs";
-import { awaitTurn, lineReader } from "./session.mjs";
+import { awaitTurn, lineReader, cancelledBeforeInput } from "./session.mjs";
 import { withSchemaInstruction } from "./claude-stream.mjs";
 
 export const AGY_HOME = path.join(homedir(), ".gemini", "antigravity-cli");
@@ -234,6 +234,7 @@ export async function openAgyProcess({ command = "agy", prefixArgs = [], model, 
       if (dead || !proc.alive) { const reason = dead || "agyが終了しています"; return { ok: false, error: reason, broken: reason }; }
       if (turnModel !== model) return { ok: false, error: "この実行先は会話中のモデル変更に未対応です" };
       if (turnEffort) return { ok: false, error: "agyのモデルIDはEffortを含むため、effortは指定できません" };
+      if (turnSignal?.aborted) return cancelledBeforeInput(); // 取消済みのターンの入力を子へ送らない
       let resolveEnded, rejectEnded;
       const ended = new Promise((resolve, reject) => { resolveEnded = resolve; rejectEnded = reject; });
       stream.shell.clear();

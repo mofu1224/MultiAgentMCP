@@ -7,7 +7,7 @@ import path from "node:path";
 
 const dir = mkdtempSync(path.join(tmpdir(), "mamcp-fixes-"));
 process.env.MAMCP_ALLOWLIST = path.join(dir, "allow.json");
-after(() => rmSync(dir, { recursive: true, force: true }));
+after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 const { runProcess } = await import("../src/proc.mjs");
 const { Coordinator } = await import("../src/coordinator.mjs");

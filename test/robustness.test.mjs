@@ -17,7 +17,7 @@ const { RunLog } = await import("../src/runlog.mjs");
 const { Runner } = await import("../src/runner.mjs");
 const { ChildControl } = await import("../src/child-control/control.mjs");
 const { openCodexSession } = await import("../src/adapters/codex-app-server.mjs");
-after(() => rmSync(dir, { recursive: true, force: true }));
+after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 function withConfig(content, fn) {
   const file = path.join(dir, `config-${Math.random()}.json`);
@@ -112,7 +112,7 @@ test("Registry: 配列でないモデル一覧は取得失敗として以前の�
 test("RunLog: 記録の失敗で例外を投げず、消えたデータフォルダは作り直す", () => {
   const logDir = path.join(dir, "log-a");
   const log = new RunLog(logDir);
-  rmSync(logDir, { recursive: true, force: true });
+  rmSync(logDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   assert.equal(log.append({ runId: "r1", phase: "end", provider: "p" }), true, "削除されたフォルダを作り直す");
   assert.equal(log.read()[0].runId, "r1");
   const blocked = new RunLog(path.join(dir, "log-b"));

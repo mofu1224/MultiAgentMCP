@@ -174,7 +174,7 @@ test("MCP経由で許可済み指定を実行し、許可取消・未指定を�
     assert.equal(shared.queued, 0);
   } finally {
     await client.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -257,6 +257,6 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
     assert.equal(shared.queued, 0);
   } finally {
     await client.close();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

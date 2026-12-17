@@ -2,7 +2,7 @@
 // 会話ごとの長寿命プロセスとして使い、thread/start（ephemeral）→ turn/start → turn/interrupt で継続・取消する。
 // これはCodex向けの接続方式であり、共通の子制御をapp-serverへ依存させるものではない。
 import { spawnLongLived, runProcess } from "../proc.mjs";
-import { awaitTurn, lineReader } from "./session.mjs";
+import { awaitTurn, lineReader, cancelledBeforeInput } from "./session.mjs";
 import { readFileSync } from "node:fs";
 
 const CLIENT = { name: "multiagentmcp", title: null,
@@ -182,6 +182,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
       if (closed) throw new Error("セッションは終了しています");
       if (current) throw new Error("同じ会話で同時ターンは実行できません");
       if (dead || !proc.alive) { const reason = dead || "codex app-serverが終了しています"; return { ok: false, error: reason, broken: reason }; }
+      if (turnSignal?.aborted) return cancelledBeforeInput(); // 取消済みのターンの入力を子へ送らない
       let resolveEnded, rejectEnded;
       const ended = new Promise((resolve, reject) => { resolveEnded = resolve; rejectEnded = reject; });
       ended.catch(() => {}); // turn/start応答前に終了した場合も未処理のrejectionを作らない
@@ -199,12 +200,15 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
         for (const [method, params] of state.buffer.splice(0)) onNotification(method, params);
       };
       // turn/startの拒否（未対応モデル等）はプロセスが生きていれば会話を壊さず失敗として返す。
-      const run = startTurn().then(() => ended,
+      const starting = startTurn();
+      const run = starting.then(() => ended,
         error => !closed && proc.alive ? { ok: false, error: `turn/startが拒否されました: ${error.message}` } : Promise.reject(error));
       try {
         const result = await awaitTurn(run, { signal: turnSignal, graceMs: interruptGraceMs,
           interrupt: async () => {
-            if (!state.nativeId) await new Promise(resolve => setTimeout(resolve, 200));
+            // turn/startの応答（turn.id）を待ってから中断する。固定時間で諦めると、応答の遅いapp-serverで
+            // 中断を送らないまま猶予切れの強制終了になり、会話を失う（待機は猶予時間で打ち切られる）。
+            if (!state.nativeId) await starting.catch(() => {});
             if (state.nativeId) await request("turn/interrupt", { threadId, turnId: state.nativeId });
           },
           kill: close });

@@ -43,7 +43,7 @@ test("モデル出力は隔離実行器へだけ渡し、子の追加推論要�
     assert.equal(result.toolUsage.isolatedCodeCalls, 1);
     assert.equal(result.isolationEvidence[0].code, 'console.log("ISOLATED_ONLY")');
     assert.match(result.isolationEvidence[0].codeHash, /^[a-f0-9]{64}$/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test("保護対象を含む作業場所・範囲外添付・未対応方式は推論前に拒否する", async () => {
@@ -58,7 +58,7 @@ test("保護対象を含む作業場所・範囲外添付・未対応方式は�
     assert.throws(() => assertBrokeredScope({ cwd: control }, [control]), /保護/);
     assert.throws(() => assertBrokeredScope({ cwd: workspace, files: [secret] }, [control]), /添付/);
     assert.doesNotThrow(() => assertBrokeredScope({ cwd: workspace }, [control]));
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test("再検証失敗・予算不足・不正操作・最大ターンで停止し、推論を勝手に追加しない", async () => {
@@ -86,7 +86,7 @@ test("再検証失敗・予算不足・不正操作・最大ターンで停止�
       assert.equal(calls, reason === "turns" ? 2 : 1);
       assert.equal(executed, ["invalid", "permission"].includes(reason) ? 0 : reason === "turns" ? 2 : 1);
     }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test("推論中に許可を取り消された操作は隔離内でも実行しない", async () => {
@@ -105,5 +105,5 @@ test("推論中に許可を取り消された操作は隔離内でも実行し�
     assert.equal(result.ok, false);
     assert.match(result.error, /revoked/);
     assert.equal(executed, 0);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });

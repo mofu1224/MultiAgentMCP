@@ -8,7 +8,7 @@ import { ROOT } from "../src/config.mjs";
 
 function setup(t, chosenEfforts = ["low", "medium"]) {
   const dir = mkdtempSync(path.join(tmpdir(), "mamcp-select-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const fixture = path.join(dir, "provider.mjs");
   const config = path.join(dir, "config.json");
   const allow = path.join(dir, "allow.json");
@@ -32,7 +32,7 @@ function setup(t, chosenEfforts = ["low", "medium"]) {
   writeFileSync(allow, initial);
   return {
     run(args, input = "") {
-      const command = process.platform === "win32" ? ["cmd.exe", "/d", "/c", "select-models.cmd"]
+      const command = process.platform === "win32" ? ["cmd.exe", "/d", "/c", ".\\select-models.cmd"] // NoDefaultCurrentDirectoryInExePath=1でも解決できるよう相対パスで指定
         : process.platform === "darwin" ? ["/bin/zsh", "./select-models.command"]
           : [process.execPath, "src/select-models.mjs"];
       const result = spawnSync(command[0], [...command.slice(1), ...args], {
