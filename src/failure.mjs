@@ -52,7 +52,8 @@ export function claudeFailure({ category, status, terminalReason, rateLimit } = 
   if (["five_hour_line_reached", "budget_exhausted"].includes(terminalReason)) return failure("usage_limit", rateLimit?.resetsAt);
   const kind = CLAUDE[category] || kindFromStatus(status);
   // 混雑（すぐ再試行できる429）と、契約の利用枠の使い切り（リセットまで待つ429）を分ける。
-  if (kind === "rate_limit" && rateLimit?.status === "rejected") return failure("usage_limit", rateLimit.resetsAt);
+  // 会話が続くと通知は古くなる。もう戻った枠を理由にしない。
+  if (kind === "rate_limit" && rateLimit?.status === "rejected" && !(rateLimit.resetsAt * 1000 <= Date.now())) return failure("usage_limit", rateLimit.resetsAt);
   // 接続できなかった失敗はHTTP状態を持たない。
   if (!kind && terminalReason === "api_error" && (status === null || status === undefined)) return failure("network");
   return failure(kind);

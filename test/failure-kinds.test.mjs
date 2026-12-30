@@ -37,6 +37,8 @@ test("分類: 構造化された値だけから決め、分からない失敗に
     { kind: "usage_limit", retryAt: "2100-01-02T00:00:00.000Z" }, "両方を使い切ったら、後に空く方まで使えない");
   assert.deepEqual(codexFailure("usageLimitExceeded", { primary: { usedPercent: 100, resetsAt: 1 } }), { kind: "usage_limit" }, "過ぎた時刻は、古い通知なので伝えない");
   assert.deepEqual(claudeFailure({ category: "rate_limit", status: 429, terminalReason: "api_error" }), { kind: "rate_limit" });
+  assert.deepEqual(claudeFailure({ category: "rate_limit", status: 429, rateLimit: { status: "rejected", resetsAt: 1 } }), { kind: "rate_limit" }, "もう戻った枠を理由にしない");
+  assert.deepEqual(claudeFailure({ category: "rate_limit", status: 429, rateLimit: { status: "rejected" } }), { kind: "usage_limit" });
   assert.deepEqual(claudeFailure({ category: "invalid_request", status: 400, terminalReason: "prompt_too_long" }), { kind: "context_full" });
   assert.equal(claudeFailure({ category: "invalid_request", status: 400, terminalReason: "api_error" }), undefined);
   assert.deepEqual(claudeFailure({ category: "unknown", status: null, terminalReason: "api_error" }), { kind: "network" });
