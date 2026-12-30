@@ -3,10 +3,11 @@
 import { runProcess, resolveCommand } from "../proc.mjs";
 import { parseClaudeModels } from "./claude-models.mjs";
 import { claudeFailure } from "../failure.mjs";
+import { claudeLimits } from "../limits.mjs";
 import path from "node:path";
 import { ROOT } from "../config.mjs";
 import { claudeInference } from "../inference-only.mjs";
-import { openClaudeSession, deleteClaudeSessions } from "../adapters/claude-stream.mjs";
+import { openClaudeSession, deleteClaudeSessions, readClaudeLimits } from "../adapters/claude-stream.mjs";
 import { FEATURES } from "../platform.mjs";
 
 const READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "LS", "WebSearch", "WebFetch"];
@@ -74,6 +75,7 @@ export default function create(id, cfg = {}) {
     // full-access会話の継続用セッション。制限権限（restricted＋専用MXCシェル）は下のrunを維持する。
     openSession: opts => openClaudeSession({ command, ...opts }),
     deleteSaved: async opts => deleteClaudeSessions(opts),
+    limits: async opts => claudeLimits(await readClaudeLimits({ command, ...opts })),
 
     async available() {
       return resolveCommand(command) ? { ok: true } : { ok: false, reason: `${command} が PATH にありません` };

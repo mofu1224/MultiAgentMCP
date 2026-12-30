@@ -339,6 +339,33 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
   return session;
 }
 
+/** 契約の利用枠を読む（会話もモデル生成も行わない。会話記録も残さない）。 */
+export async function readClaudeLimits({ command = "claude", prefixArgs = [], cwd, env, timeoutMs = 20000 } = {}) {
+  const proc = spawnLongLived({ command, cwd, env, args: [...prefixArgs, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+    "--no-session-persistence", "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: {} })] });
+  let timer, stderrTail = "";
+  proc.child.stderr.setEncoding("utf8");
+  proc.child.stderr.on("data", d => { stderrTail = (stderrTail + d).slice(-300); });
+  try {
+    return await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("claudeが期限内に応答しません")), timeoutMs);
+      proc.exited.then(() => reject(new Error(`claudeが終了しました ${stderrTail.trim()}`)));
+      lineReader(proc.child.stdout, line => {
+        let response;
+        try { response = JSON.parse(line).response; } catch { return; }
+        if (response?.request_id !== "limits") return;
+        if (response.subtype === "success") resolve(response.response);
+        else reject(new Error(response.error || "get_usageに未対応の版です"));
+      });
+      // 直近7日の会話記録の走査（利用傾向の分析）は時間がかかり、ここでは使わない。
+      proc.child.stdin.write(`${JSON.stringify({ type: "control_request", request_id: "limits", request: { subtype: "get_usage", skip_behaviors: true } })}\n`);
+    });
+  } finally {
+    clearTimeout(timer);
+    await proc.stop();
+  }
+}
+
 /** 保存した会話の記録を削除する。CLIに削除コマンドが無いため、記録場所にある完全一致のIDのファイル・フォルダだけを消す。 */
 export function deleteClaudeSessions({ ids, configDir = process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), ".claude") }) {
   const problems = [], projects = path.join(configDir, "projects");

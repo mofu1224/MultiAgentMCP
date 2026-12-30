@@ -108,6 +108,15 @@ server.registerTool("list_models", {
   return reply(out);
 }));
 
+server.registerTool("get_usage_limits", {
+  description: "契約の利用枠（5時間・7日など）の使用率と、枠が戻る時刻を実行先ごとに返す（モデル生成なし。1分間は同じ結果を返す）。大きい仕事を割り振る前に、余裕のある実行先を選ぶために使う。報告しない実行先・APIキー接続はavailable=false",
+  inputSchema: { provider: z.string().optional().describe("省略時は全プロバイダー") },
+}, safe(async ({ provider }) => {
+  const ids = provider ? [reg.get(provider).id] : [...reg.providers.keys()];
+  const limits = await Promise.all(ids.map(id => reg.limits(id)));
+  return reply({ limits: Object.fromEntries(ids.map((id, i) => [id, limits[i]])) });
+}));
+
 server.registerTool("run_agent", {
   description: `子を1件実行し完了を待つ。permission省略はfull-access（信頼する子向け・OSユーザー権限の範囲）。制限はread-only/workspace-write（実行先が対応する場合）${features.brokered ? "、敵対的な子にはrun_brokered_agent" : "。このOSにbrokeredは無い"}。指定モデル・Effort・権限を検証する`,
   inputSchema: agentRequest,

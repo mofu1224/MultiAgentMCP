@@ -120,6 +120,9 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   if (subtype === "initialize") return ok({ commands: [
     { name: "compact", description: "圧縮" }, { name: "context", description: "文脈" }, { name: "clear", description: "消去", aliases: ["reset"] },
     { name: "model", description: "モデル変更" }, { name: "usage", description: "使用量", aliases: ["cost"] }, { name: "speed", description: "別名", aliases: ["fast"] } ] });
+  if (subtype === "get_usage") return ok(process.env.FAKE_NO_PLAN ? { rate_limits_available: false, rate_limits: null }
+    : { subscription_type: "max", rate_limits_available: true, rate_limits: { five_hour: { utilization: 42, resets_at: "2100-01-01T00:00:00Z" },
+      seven_day: { utilization: 100, resets_at: "2100-01-03T00:00:00Z" }, seven_day_opus: null, model_scoped: [{ display_name: "Big", utilization: 5, resets_at: null }] } });
   if (subtype === "apply_flag_settings") { if (msg.request.settings.effortLevel !== "nope") effort = msg.request.settings.effortLevel; return ok(); }
   if (subtype === "get_settings") return ok({ applied: { model, effort } });
   if (subtype === "cancel_async_message") {

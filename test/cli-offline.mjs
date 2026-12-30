@@ -147,6 +147,12 @@ async function check(provider, api) {
     await mcp.call("close_conversation", { conversation_id: working.conversationId });
     step("実行中の様子（使っている道具）");
 
+    // ログインしていない環境では、利用枠を読めない理由が返る（読めた場合の形は模擬CLIで試験する）。
+    const { available, reason } = (await mcp.call("get_usage_limits", { provider })).limits[provider];
+    assert.equal(available, false);
+    assert.match(reason, provider === "codex" ? /authentication required/ : /契約の利用枠が無い接続/);
+    step("利用枠の照会（未ログインの理由）");
+
     // 失敗の種類。Claudeは混雑・認証の失敗を数分かけて再試行するため、すぐに返る失敗だけを確かめる。
     const expected = { FAIL_CONTEXT: "context_full", FAIL_MODEL: "model_unavailable", ...(provider === "codex" && { FAIL_LIMIT: "usage_limit", FAIL_BUSY: "overloaded" }) };
     const failed = await Promise.all(Object.keys(expected).map(mode => mcp.call("run_agent", { ...base, task: `M30 ${mode}` })));

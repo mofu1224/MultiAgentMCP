@@ -411,9 +411,8 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
   };
 }
 
-/** 保存した会話をCodex自身の記録から削除する（公式のthread/delete）。失敗した理由を返し、例外は投げない。 */
-export async function deleteCodexThreads({ command = "codex", prefixArgs = [], ids, cwd, env, timeoutMs = STARTUP_TIMEOUT_MS }) {
-  const problems = [];
+/** 会話を開かない短い用事のためにapp-serverを起動し、fn(request)の間だけ使う。停止まで待つ。 */
+async function withAppServer({ command = "codex", prefixArgs = [], cwd, env, timeoutMs = STARTUP_TIMEOUT_MS }, fn) {
   let proc, timer;
   try {
     proc = spawnLongLived({ command, args: [...prefixArgs, "app-server", ...DISABLED_FEATURES, "-c", "notify=[]"], cwd, env });
@@ -438,23 +437,39 @@ export async function deleteCodexThreads({ command = "codex", prefixArgs = [], i
     const init = await request("initialize", { clientInfo: CLIENT });
     if (init.error) throw new Error(init.error.message);
     proc.child.stdin.write(`${JSON.stringify({ method: "initialized" })}\n`);
-    // レビュー等でCodexが作った内部の子スレッドは、親を消しても記録が残るため先に消す。一覧に未対応の版では親だけを消す。
-    const children = [];
-    for (let cursor = null, page = 0; page < 20; page++) {
-      const { result } = await request("thread/list", { cwd, limit: 100, cursor,
-        sourceKinds: ["subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther"] });
-      children.push(...(result?.data || []).filter(t => ids.includes(t.parentThreadId)).map(t => t.id));
-      cursor = result?.nextCursor ?? null;
-      if (!cursor) break;
-    }
-    for (const id of [...children, ...ids]) {
-      const response = await request("thread/delete", { threadId: id });
-      if (response.error && !/no rollout found|not found/i.test(response.error.message || "")) problems.push(response.error.message);
-    }
-  } catch (error) { problems.push(error.message); }
-  finally {
+    return await fn(request);
+  } finally {
     clearTimeout(timer);
-    await proc?.stop().catch(error => problems.push(error.message));
+    await proc?.stop();
   }
+}
+
+/** アカウントの利用枠を読む（会話もモデル生成も行わない）。 */
+export async function readCodexLimits(options = {}) {
+  const { result, error } = await withAppServer({ timeoutMs: 20000, ...options }, request => request("account/rateLimits/read"));
+  if (error) throw new Error(error.message || "account/rateLimits/readが失敗しました");
+  return result;
+}
+
+/** 保存した会話をCodex自身の記録から削除する（公式のthread/delete）。失敗した理由を返し、例外は投げない。 */
+export async function deleteCodexThreads({ ids, cwd, ...options }) {
+  const problems = [];
+  try {
+    await withAppServer({ cwd, ...options }, async request => {
+      // レビュー等でCodexが作った内部の子スレッドは、親を消しても記録が残るため先に消す。一覧に未対応の版では親だけを消す。
+      const children = [];
+      for (let cursor = null, page = 0; page < 20; page++) {
+        const { result } = await request("thread/list", { cwd, limit: 100, cursor,
+          sourceKinds: ["subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther"] });
+        children.push(...(result?.data || []).filter(t => ids.includes(t.parentThreadId)).map(t => t.id));
+        cursor = result?.nextCursor ?? null;
+        if (!cursor) break;
+      }
+      for (const id of [...children, ...ids]) {
+        const response = await request("thread/delete", { threadId: id });
+        if (response.error && !/no rollout found|not found/i.test(response.error.message || "")) problems.push(response.error.message);
+      }
+    });
+  } catch (error) { problems.push(error.message); }
   return problems.length ? `Codexの会話記録を削除できませんでした: ${problems.join("; ")}` : null;
 }

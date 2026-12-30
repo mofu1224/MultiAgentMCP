@@ -1,11 +1,13 @@
 // プロバイダー登録とモデル一覧のキャッシュ。プロバイダー種別は src/providers/<type>.mjs を動的に読み込む。
 import path from "node:path";
 import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { ROOT } from "./config.mjs";
 import { isolationError } from "./control.mjs";
 
 const ERROR_RETRY_MS = 5000;
+const LIMITS_TTL_MS = 60000; // 照会のたびにCLIを起動しない
 
 export class Registry {
   constructor(cfg, log) {
@@ -14,6 +16,7 @@ export class Registry {
     this.providers = new Map();
     this.cache = new Map(); // providerId -> {at, models, error}
     this.inflight = new Map(); // providerId -> 取得中のPromise（同時要求で一覧取得のCLIを重複起動しない）
+    this.limitsCache = new Map(); // providerId -> {at, promise}
     this.forcedAt = new Map(); // providerId -> 未知モデルによる強制再取得の時刻
   }
 
@@ -84,6 +87,27 @@ export class Registry {
     })();
     this.inflight.set(providerId, fetching);
     return fetching;
+  }
+
+  /** 契約の利用枠。取得できない理由も含めて返し、例外は投げない。失敗は短時間だけ保持する。 */
+  async limits(providerId) {
+    const cached = this.limitsCache.get(providerId);
+    if (cached && Date.now() - cached.at < cached.ttl) return cached.promise;
+    const entry = { at: Date.now(), ttl: LIMITS_TTL_MS };
+    entry.promise = (async () => {
+      try {
+        const provider = this.get(providerId);
+        if (typeof provider.limits !== "function") return { available: false, reason: "この実行先は利用枠を報告しません" };
+        const ready = await provider.available();
+        if (!ready.ok) return { available: false, reason: ready.reason };
+        return { ...(await provider.limits({ cwd: tmpdir() })), checkedAt: new Date().toISOString() };
+      } catch (error) {
+        entry.ttl = ERROR_RETRY_MS;
+        return { available: false, reason: String(error.message).slice(0, 500) };
+      }
+    })();
+    this.limitsCache.set(providerId, entry);
+    return entry.promise;
   }
 
   async findModel(providerId, modelId) {

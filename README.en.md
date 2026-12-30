@@ -97,6 +97,7 @@ Native full-access conversations use one persistent CLI process per conversation
 | Tools | Purpose |
 |---|---|
 | `list_providers`, `list_models`, `get_policy` | Capabilities, approved models, effective policy |
+| `get_usage_limits` | Remaining plan limits per provider, without model generation (Codex and Claude logins) |
 | `start_agent`, `get_agent`, `list_agents`, `wait_agents` | Background jobs and final results |
 | `send_agent_message`, `cancel_agent`, `close_conversation` | Continue, cancel, and close |
 | `steer_agent` | Add instructions to a running turn without interrupting it |
