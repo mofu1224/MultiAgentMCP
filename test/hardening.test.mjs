@@ -97,7 +97,7 @@ test("Coordinator: スリープ復帰などの時計の飛び直後は、生き�
   const state = mkdtempSync(path.join(dir, "coord-"));
   let offset = 0;
   const other = new Coordinator(state, { maxConcurrent: 1, heartbeatMs: 3600000, alive: () => true });
-  const me = new Coordinator(state, { maxConcurrent: 1, staleMs: 200, heartbeatMs: 1000, alive: () => true, clock: () => Date.now() + offset });
+  const me = new Coordinator(state, { maxConcurrent: 1, staleMs: 60000, heartbeatMs: 60000, alive: () => true, clock: () => Date.now() + offset });
   try {
     other.reserve("A");
     assert.equal(other.tryAcquire("A"), true);
@@ -109,7 +109,7 @@ test("Coordinator: スリープ復帰などの時計の飛び直後は、生き�
     finally { db.close(); }
     assert.equal(me.tryAcquire("B"), false, "復帰直後は他プロセスの使用中の枠を奪わない");
     assert.ok(me.status().leases.some(l => l.id === "A"));
-    await sleep(300); // 復帰後もstaleMsを超えて更新が無ければ回収する
+    offset += 61000; // 復帰後もstaleMsを超えて更新が無ければ回収する（実時間で待つと、遅い環境では復帰前に期限が切れる）
     assert.equal(me.tryAcquire("B"), true);
     assert.ok(!me.status().leases.some(l => l.id === "A"));
   } finally { other.close(); me.close(); }
