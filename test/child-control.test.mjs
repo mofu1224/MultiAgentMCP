@@ -434,6 +434,28 @@ test("同期実行(run)はwait_agents用の終了通知を積まず、古い通�
   await control.shutdown();
 });
 
+test("同期実行(run): 利用者の取消は子を止め、ホストの期限切れは背景のジョブとして続ける", async () => {
+  const { control, cwd } = setupControl();
+  const call = async reason => {
+    const ctrl = new AbortController(), running = control.run(base(cwd, { task: "BLOCK" }), { signal: ctrl.signal });
+    const job = [...control.jobs.values()].at(-1);
+    await until(() => control.get(job.jobId).agentStatus === "running", "実行中");
+    ctrl.abort(reason);
+    return { job, running };
+  };
+  assert.equal((await (await call("ユーザーが取り消しました")).running).status, "cancelled");
+  assert.equal((await (await call()).running).status, "cancelled", "理由の無い取消は取消として扱う");
+  for (const reason of ["McpError: MCP error -32001: Request timed out", "request timeout", new Error("tool call timeout")]) {
+    const { job, running } = await call(reason);
+    const waiting = await control.waitAny({ timeout_ms: 30 });
+    assert.equal(waiting.jobs[0].jobId, job.jobId, "job_ids省略の待機でも見つかる");
+    assert.equal(control.get(job.jobId).status, "running");
+    control.cancel(job.jobId);
+    await running;
+    assert.deepEqual((await control.waitAny({ timeout_ms: 1000 })).completed.map(n => n.jobId), [job.jobId]);
+  }
+});
+
 test("自動解放は停止確認まで常駐枠を保持し、新しい子を先に起動しない", async () => {
   const { control, log, cwd } = setupControl({ maxLiveSessions: 1 });
   const first = control.start(base(cwd));

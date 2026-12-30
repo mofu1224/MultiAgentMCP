@@ -195,6 +195,7 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
         async turn({ turnId, prompt, onEvent }) {
           memory.push(prompt.includes("SECOND") ? "SECOND" : prompt.includes("FIRST") ? "FIRST" : "?");
           onEvent({ turnId, type: "turn_started" });
+          if (prompt.includes("SLOW")) await new Promise(resolve => setTimeout(resolve, 600));
           onEvent({ turnId, type: "turn_completed" });
           return { ok: true, text: JSON.stringify({ memory, resent: prompt.includes("FIRST") && prompt.includes("SECOND") }), effective: { permission } };
         },
@@ -236,6 +237,11 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
     const out = JSON.parse((await call("get_agent", { job_id: second.jobId })).result.output);
     assert.deepEqual(out.memory, ["FIRST", "SECOND"]);
     assert.equal(out.resent, false);
+    // ホストが応答待ちの期限切れで打ち切っても、子の作業は捨てず、結果を待機で受け取れる
+    await assert.rejects(client.callTool({ name: "run_agent", arguments: { ...req, task: "SLOW" } }, undefined, { timeout: 200 }), /timed out/);
+    const recovered = await call("wait_agents", { timeout_ms: 5000, include_results: true });
+    assert.deepEqual(recovered.results.map(r => r.status), ["succeeded"]);
+    await call("close_conversation", { conversation_id: recovered.results[0].conversationId });
     const listed = await call("list_agents");
     assert.equal(listed.conversations[0].liveSession, true);
     assert.equal(listed.control.liveSessions, 1);

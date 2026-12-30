@@ -698,13 +698,28 @@ export class ChildControl {
       history: agent.mode === "native" ? "子プロセス内の会話をプロセス終了で破棄（ディスクへ保存しない設定）" : "メモリ内の履歴を破棄" };
   }
 
+  /**
+   * 同期実行。呼出しの取消は子の取消として扱う。ただし、親のホストが応答待ちの期限切れで打ち切った場合は、
+   * 途中まで進んだ作業を捨てず、バックグラウンドのジョブとして続ける（結果はwait_agents・get_agentで受け取れる）。
+   */
   async run(req, { signal, onProgress, command } = {}) {
     const job = this.start(req, { onProgress, notify: false, command });
-    const abort = () => this.cancel(job.jobId);
+    const abort = () => {
+      if (/time(d)?[\s_-]*out/i.test(String(signal.reason?.message ?? signal.reason))) this.#detach(job.jobId);
+      else this.cancel(job.jobId);
+    };
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
     try { return await this.wait(job.jobId); }
     finally { signal?.removeEventListener("abort", abort); }
+  }
+
+  #detach(jobId) {
+    const job = this.jobs.get(jobId);
+    if (!job || job.result) return;
+    job.notify = true; // 終了通知を積み、job_ids省略の待機でも見つかるようにする
+    job.onProgress = undefined; // 進捗の宛先（元の呼出し）はもう無い
+    this.#event(job, { stage: "detached" });
   }
 
   /** 原典 request_shutdown: 新規受付を遮断→実行中を取消→停止確認→全セッション終了→報告。 */
