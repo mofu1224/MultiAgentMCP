@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentResult, agentState } from "../src/agent-response.mjs";
+import { agentResult, agentState, fitOutput } from "../src/agent-response.mjs";
 
 test("最終結果は状態・本文・エラー・警告を保持し、内部メタデータを既定で返さない", () => {
   for (const status of ["succeeded", "failed", "cancelled", "timeout", "rejected"]) {
@@ -48,4 +48,37 @@ test("大量の途中イベントを保持しても既定応答は増えず、�
   assert.ok(detailed.length > compact.length * 10);
   assert.equal(state.events.length, 300);
   t.diagnostic(`UTF-8応答サイズ: 既定${Buffer.byteLength(compact)}B / 詳細+イベント${Buffer.byteLength(detailed)}B（トークン数ではない）`);
+});
+
+test("長い本文: 全ての部分をつなぐと元に戻り、各部分は上限内に収まる", () => {
+  const output = Array.from({ length: 5000 }, (_, i) => `行${i} "引用" 😀\n`).join("");
+  let offset = 0, joined = "", parts = 0;
+  for (;;) {
+    const page = fitOutput({ status: "succeeded", output }, { maxBytes: 9000, offset });
+    assert.ok(Buffer.byteLength(JSON.stringify(page.output)) <= 9000);
+    assert.ok(page.output.isWellFormed(), "絵文字を途中で分けない");
+    joined += page.output; parts++;
+    if (page.outputRange.nextOffset === undefined) break;
+    assert.ok(page.outputRange.nextOffset > offset);
+    offset = page.outputRange.nextOffset;
+  }
+  assert.equal(joined, output);
+  assert.ok(parts > 5);
+  assert.deepEqual(fitOutput({ output: "short" }, { maxBytes: 9000 }), { output: "short" }, "収まる結果には何も足さない");
+  assert.equal(fitOutput({ output: "short" }, { maxBytes: 9000, offset: 99 }).output, "");
+});
+
+test("長い構造化出力・続きの報告: 途中で壊れたJSONを渡さず、量を抑える", () => {
+  const structured = { rows: Array.from({ length: 3000 }, (_, i) => ({ i })) };
+  const first = fitOutput({ status: "succeeded", structured }, { maxBytes: 9000 });
+  assert.equal(first.structured, undefined);
+  assert.equal(first.structuredAsOutput, true);
+  let text = first.output, next = first.outputRange.nextOffset;
+  while (next !== undefined) { const page = fitOutput({ structured }, { maxBytes: 9000, offset: next }); text += page.output; next = page.outputRange.nextOffset; }
+  assert.deepEqual(JSON.parse(text), structured);
+  assert.deepEqual(fitOutput({ structured: { ok: true } }, { maxBytes: 9000 }), { structured: { ok: true } });
+  const follow = fitOutput({ output: "x", followUps: [{ output: "y".repeat(50000) }, { output: "短い" }] }, { maxBytes: 9000 }).followUps;
+  assert.equal(follow[0].totalChars, 50000);
+  assert.ok(follow[0].output.length < 2000);
+  assert.deepEqual(follow[1], { output: "短い" });
 });

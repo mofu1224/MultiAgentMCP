@@ -25,3 +25,43 @@ export function agentState(state, options = {}) {
   if (state.result) compact.result = agentResult(state.result, options);
   return compact;
 }
+
+const encodedBytes = value => Buffer.byteLength(JSON.stringify(value));
+/** JSONにした大きさがmaxBytes以下になる、offsetからの最長の部分の終わりの位置。サロゲートペアは分けない。 */
+function endWithin(text, offset, maxBytes) {
+  if (encodedBytes(text.slice(offset)) <= maxBytes) return text.length;
+  let low = offset + 1, high = Math.min(text.length, offset + maxBytes);
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (encodedBytes(text.slice(offset, middle)) <= maxBytes) low = middle; else high = middle - 1;
+  }
+  return low < text.length && low - 1 > offset && /[\uD800-\uDBFF]/.test(text[low - 1]) ? low - 1 : low;
+}
+
+/**
+ * 長い本文を、親のホストが欠けずに受け取れる大きさへ区切る。続きの位置をoutputRangeで示し、get_agentのoutput_offsetで読める。
+ * ホストに任せると、Codexは途中を捨て、Claude Codeは1行のJSONをファイルへ退避して読みにくくする。
+ */
+export function fitOutput(result, { maxBytes, offset = 0 }) {
+  const out = { ...result };
+  // 構造化出力は途中で切れないため、収まらない場合は同じ内容をJSONの文字列として区切って渡す。
+  if (out.structured !== undefined && (offset || encodedBytes(out.structured) > maxBytes)) {
+    out.output = JSON.stringify(out.structured);
+    out.structuredAsOutput = true;
+    delete out.structured;
+  }
+  if (out.followUps) {
+    const each = Math.floor(maxBytes / 4 / out.followUps.length);
+    out.followUps = out.followUps.map(f => {
+      const end = endWithin(f.output, 0, each);
+      return end === f.output.length ? f : { ...f, output: `${f.output.slice(0, end)}…`, totalChars: f.output.length };
+    });
+  }
+  if (typeof out.output !== "string") return out;
+  const start = Math.min(offset, out.output.length), end = endWithin(out.output, start, maxBytes), total = out.output.length;
+  if (start || end < total) {
+    out.output = out.output.slice(start, end);
+    out.outputRange = { start, end, total, ...(end < total && { nextOffset: end }) };
+  }
+  return out;
+}

@@ -198,6 +198,7 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
           onEvent({ turnId, type: "turn_started" });
           if (prompt.includes("SLOW")) await new Promise(resolve => setTimeout(resolve, 600));
           onEvent({ turnId, type: "turn_completed" });
+          if (prompt.includes("LONG_REPORT")) return { ok: true, text: "長い報告。".repeat(20000), effective: { permission } };
           return { ok: true, text: JSON.stringify({ memory, resent: prompt.includes("FIRST") && prompt.includes("SECOND") }), effective: { permission } };
         },
         async close() {} };
@@ -238,6 +239,15 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
     const out = JSON.parse((await call("get_agent", { job_id: second.jobId })).result.output);
     assert.deepEqual(out.memory, ["FIRST", "SECOND"]);
     assert.equal(out.resent, false);
+    // 長い本文は、ホストが途中を捨てない大きさに区切り、続きを同じジョブから読める
+    let long = await call("run_agent", { ...req, task: "LONG_REPORT" }), text = long.output;
+    assert.ok(Buffer.byteLength(long.output) <= 60000 && long.outputRange.total === 100000);
+    while (long.outputRange?.nextOffset) {
+      long = (await call("get_agent", { job_id: long.jobId, output_offset: long.outputRange.nextOffset })).result;
+      text += long.output;
+    }
+    assert.equal(text, "長い報告。".repeat(20000));
+    await call("close_conversation", { conversation_id: long.conversationId });
     // ホストが応答待ちの期限切れで打ち切っても、子の作業は捨てず、結果を待機で受け取れる
     await assert.rejects(client.callTool({ name: "run_agent", arguments: { ...req, task: "SLOW" } }, undefined, { timeout: 200 }), /timed out/);
     const recovered = await call("wait_agents", { timeout_ms: 5000, include_results: true });
