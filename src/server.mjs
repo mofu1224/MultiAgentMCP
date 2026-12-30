@@ -35,7 +35,8 @@ const VERSION = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")
 const server = new McpServer({ name: "multi-agent-mcp", version: VERSION }, {
   instructions: parentInstructions(readFileSync(path.join(ROOT, "PARENT_GUIDE.md"), "utf8"), features),
 });
-const reply = (obj) => ({ content: [{ type: "text", text: JSON.stringify(obj, null, 2) }] });
+// 応答は親の文脈にそのまま積まれるため、字下げで量を増やさない（実測で3〜4割を占めていた）。
+const reply = (obj) => ({ content: [{ type: "text", text: JSON.stringify(obj) }] });
 const fail = (msg) => ({ content: [{ type: "text", text: JSON.stringify({ error: msg }) }], isError: true });
 // 要求ごとの進捗通知。応答より前に送った通知を書き出し終えてから応答する。
 // SDKのクライアントは通知を1マイクロタスク遅れて処理する一方で応答は即時に処理し、応答で進捗ハンドラを消すため、
