@@ -139,6 +139,17 @@ async function check(provider, api) {
     }
     step(`ハーネスのコマンド（一覧${names.length}件）`);
 
+    // 最初のターンの途中でサーバーごと落ちた会話も、前の子が終わるのを待って続けられる
+    const cut = await mcp.call("start_agent", { ...base, task: "M22 TOOL", persist: true });
+    await until(async () => (await mcp.call("get_agent", { job_id: cut.jobId })).activity?.running, "最初のターンの実行");
+    process.kill(mcp.pid, "SIGKILL");
+    await mcp.client.close().catch(() => {});
+    mcp = await connect();
+    const lost = async () => (await mcp.call("list_agents")).savedConversations.find(c => c.conversationId === cut.conversationId);
+    await until(async () => (await lost())?.interruptedTurn?.childStillRunning === false, "前の子の終了");
+    assert.match(marks(await run("M23", { conversation_id: cut.conversationId })), /M22,M23$/);
+    step("最初のターンの途中で落ちた会話の再開");
+
     const working = await mcp.call("start_agent", { ...base, task: "M21 TOOL" });
     const activity = await until(async () => { const a = (await mcp.call("get_agent", { job_id: working.jobId })).activity; return a?.running && a; }, "道具の実行中の表示");
     assert.match(activity.running[0].detail, /^sleep 1; echo TOOL_DONE$/);
@@ -161,15 +172,21 @@ async function check(provider, api) {
     for (const r of failed) await mcp.call("close_conversation", { conversation_id: r.conversationId });
     step(`失敗の種類（${Object.values(expected).join("・")}）`);
 
-    const records = () => readdirSync(home, { recursive: true }).filter(f => /\.jsonl(\.zst)?$/.test(f) && /sessions|projects/.test(f)).length;
+    const records = () => [path.join(codexHome, "sessions"), path.join(claudeHome, "projects")].filter(existsSync)
+      .flatMap(d => readdirSync(d, { recursive: true })).filter(f => /\.jsonl(\.zst)?$/.test(f)).length;
     const plain = records();
     const ephemeral = await run("M20");
     assert.equal(records(), plain, "persist未指定の会話はディスクに残らない");
     await mcp.call("close_conversation", { conversation_id: ephemeral.conversationId });
-    const kept = [];
-    for (const c of (await mcp.call("list_agents")).conversations.reverse()) { // 分岐先から順に消す
-      const closed = await mcp.call("close_conversation", { conversation_id: c.conversationId, delete_saved: true });
-      if (closed.saved) kept.push(...closed.warnings);
+    // Codexは、分岐先が残っている分岐元を消させない。残ったものは、分岐先が消えた後にもう一度消す。
+    let kept = [];
+    for (let pass = 0; pass < 2; pass++) {
+      const all = await mcp.call("list_agents");
+      kept = [];
+      for (const c of [...all.conversations.reverse(), ...all.savedConversations]) {
+        const closed = await mcp.call("close_conversation", { conversation_id: c.conversationId, delete_saved: true });
+        if (closed.saved) kept.push(...closed.warnings);
+      }
     }
     if (kept.length) console.log(`  -- 実行先が残した記録: ${kept.join(" / ").slice(0, 300)}`);
     assert.equal((await mcp.call("list_agents")).savedConversations.length, kept.length);

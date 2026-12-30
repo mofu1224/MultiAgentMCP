@@ -9,7 +9,7 @@ type: changelog
 
 ### 会話の操作
 
-- `persist: true` で会話を保存し、子の異常終了・自動解放・サーバーの再起動の後も同じ `conversation_id` で続けられる（Codex `thread/resume`、Claude `--resume`）。既定は従来どおり保存しない。`label` で目印を付け、再起動後は `list_agents` の `savedConversations` から探せる。同じ会話を2つのサーバーが同時に開くことは防ぐ。
+- `persist: true` で会話を保存し、子の異常終了・自動解放・サーバーの再起動の後も同じ `conversation_id` で続けられる（Codex `thread/resume`、Claude `--resume`）。既定は従来どおり保存しない。`label` で目印を付け、再起動後は `list_agents` の `savedConversations` から探せる。同じ会話を2つのサーバーが同時に開くことは防ぐ。会話はターンの開始時点で台帳へ残すため、最初のターンの途中でサーバーごと落ちても見失わず、途中で切れたターンは `interruptedTurn` で分かる。
 - `fork_conversation`: 会話をその時点で分岐する。`fork_session_id` で、利用者がCLIで使っていた会話からも分岐できる。
 - `steer_agent`: 実行中の子へ、中断せずに追加の指示を渡す。
 - `run_agent_command` / `list_agent_commands`: 圧縮・レビュー・文脈量・スキルなど、子のハーネスのコマンドを実行する。許可リストや固定制御を変えるものは拒否する。

@@ -355,6 +355,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
       persistence: persist ? "codex（会話記録へ保存。thread/resumeで再開）" : "ephemeral（app-serverのthread/start ephemeral=true。プロセス内のみ）" },
     effective: { ...opened, continuation: "native-process", verifiedBy: resume ? `${resume.fork ? "thread/fork" : "thread/resume"}応答` : "thread/start応答" },
     get alive() { return !closed && !dead && proc.alive; },
+    get pid() { return proc.child.pid; },
     /** 再開に使える会話ID。最初のターンが始まるまでは会話記録が作られないためnull。 */
     get nativeId() { return materialized ? threadId : null; },
     get usageBaseline() { return lastTotal; },

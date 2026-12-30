@@ -87,6 +87,7 @@ export class ChildControl {
     if (!event || event.turnId !== agent.currentTurnId) { agent.droppedLateEvents++; return; }
     const next = statusFromEvent(event);
     if (next) agent.status.set(next);
+    if (event.type === "turn_started") this.#saveRunning(agent);
     const job = this.jobs.get(agent.currentJobId);
     if (!job || job.result) return;
     if (event.type === "activity") return job.activity.apply(event); // 細かい通知で直近のイベントを押し流さない
@@ -111,7 +112,7 @@ export class ChildControl {
   #resumable(agent) { return !!agent.persist && !agent.failedSession && !agent.closing; }
   #newAgent({ id = randomUUID(), ...fields }) {
     const agent = { id, history: "", busy: false, executing: false, session: null, reservation: null, committed: false, broken: null,
-      exhausted: false, closing: false, evicting: false, droppedLateEvents: 0, currentTurnId: null, currentJobId: null, persist: false, label: null,
+      exhausted: false, closing: false, evicting: false, droppedLateEvents: 0, currentTurnId: null, currentJobId: null, activeSince: null, persist: false, label: null,
       native: { id: null, forkFrom: null, forkAt: null, checkpoint: null, baseline: null, previousIds: [] }, tokens: null, context: null, turns: 0,
       status: new StatusChannel({ status: AgentStatus.PendingInit }), createdAt: new Date().toISOString(), lastUsedAt: Date.now(), ...fields };
     this.agents.set(agent.id, agent);
@@ -120,9 +121,20 @@ export class ChildControl {
   /** 台帳へ保存する。失敗しても実行結果は失わせず、再開できない恐れを警告として返す。 */
   #save(agent) {
     if (!agent.persist || !this.store) return null;
-    const { provider, model, effort, cwd, permission, label, native, createdAt, turns } = agent;
-    try { this.store.save(agent.id, { provider, model, effort: effort ?? null, cwd, permission, label, native, createdAt, turns }); return null; }
+    const { provider, model, effort, cwd, permission, label, native, createdAt, turns, activeSince } = agent;
+    try { this.store.save(agent.id, { provider, model, effort: effort ?? null, cwd, permission, label, native, createdAt, turns,
+      ...(activeSince && { activeSince, childPid: agent.session?.pid ?? null }) }); return null; }
     catch (error) { return `会話の保存情報を更新できませんでした（サーバー再起動後に再開できない場合があります）: ${error.message}`; }
+  }
+  /**
+   * ターンの開始時点で会話IDと実行中の印を台帳へ残す。長いターンの途中（最初のターンを含む）でサーバーごと落ちても、
+   * 会話を見失わず、途中で切れたターンがあることを再起動後の親へ伝えられるようにする。
+   */
+  #saveRunning(agent) {
+    if (!agent.persist || agent.activeSince || !agent.session?.nativeId) return;
+    agent.activeSince = new Date().toISOString();
+    if (!agent.native.id) { agent.native.id = agent.session.nativeId; agent.native.forkFrom = agent.native.forkAt = null; }
+    this.#save(agent); // 失敗しても実行は続ける（終了時の保存で再び試し、警告を返す）
   }
   /** このサーバーに無い会話を台帳から引き継ぐ。履歴の本文は実行先の会話記録にあり、次の入力時に再開する。 */
   #restore(id) {
@@ -362,6 +374,7 @@ export class ChildControl {
       res = { ok: false, error: error.message, broken: `実行先との通信が失敗しました: ${error.message}` };
     }
     if (res.ok) { agent.model = v.model; agent.effort = v.effort; }
+    agent.activeSince = null;
     this.#recordTurn(agent, res);
     const saveWarning = this.#save(agent);
     if (saveWarning) res = { ...res, warnings: [...(res.warnings || []), saveWarning] };
@@ -486,7 +499,10 @@ export class ChildControl {
   /** 台帳にあり、このサーバーがまだ開いていない会話（再起動前・別サーバーの会話）。 */
   savedConversations() {
     return (this.store?.list() || []).filter(s => !this.agents.has(s.conversationId))
-      .map(({ native, ...saved }) => ({ ...saved, resumable: !saved.inUse }));
+      // 使用中でないのに実行中の印が残る会話は、ターンの途中でサーバーごと落ちたもの。
+      // 子はサーバーが落ちても、始めたターンを終えるまで動き続けることがある。その間に再開すると同じ会話へ二重に書き込む。
+      .map(({ native, activeSince, childPid, ...saved }) => ({ ...saved, resumable: !saved.inUse,
+        ...(activeSince && !saved.inUse && { interruptedTurn: { startedAt: activeSince, childStillRunning: !!childPid && this.store.coordinator.alive(childPid) } }) }));
   }
 
   // ---- 会話の操作（途中指示・分岐・コマンド一覧） ----

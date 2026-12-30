@@ -14,7 +14,7 @@
 //     ・broken: 会話を継続できない理由（取消後に停止せず強制終了した、通信が壊れた等）
 //   close() → 子プロセスの終了を待つ。
 //   以下は対応する実行先だけが持つ（capabilities.sessionのresume・fork・steer・commandsで公開する）:
-//   alive / nativeId / usageBaseline / checkpoint / previousIds: 生存・再開に使う会話ID（未確定はnull）・累計使用量・
+//   alive / pid / nativeId / usageBaseline / checkpoint / previousIds: 生存・再開に使う会話ID（未確定はnull）・累計使用量・
 //     直近の応答の位置（分岐先の resume.at に使う。未観測はundefined）・消去等で離れた旧ID
 //   steer({ turnId, text }): 実行中のターンへ追加指示を渡す。受け付けられなければ例外。結果は同じターンにまとめる
 //   command({ name, args, ...turnと同じ }): ハーネスのコマンドを1件実行する。戻り値はturnと同じ

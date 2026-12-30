@@ -545,11 +545,18 @@ test("MCP経由: サーバーが強制終了しても、保存した会話を一
     assert.ok((await one.call("list_agent_commands", { conversation_id: started.conversationId })).commands.length);
     const live = (await one.call("list_agents")).conversations[0];
     assert.ok(live.tokens.cacheHitRate > 0);
+    // 最初のターンの途中でサーバーごと落ちた会話も見失わず、途中で切れたことが分かる
+    const unfinished = await one.call("start_agent", { ...base, task: "HANG UNFINISHED", persist: true, label: "途中で落ちる" });
+    await until2(async () => (await one.call("list_agents")).conversations.find(c => c.conversationId === unfinished.conversationId)?.status === "running");
     process.kill(one.pid, "SIGKILL");
     two = await connect();
-    await until2(async () => (await two.call("list_agents")).savedConversations[0]?.resumable);
-    const [saved] = (await two.call("list_agents")).savedConversations;
-    assert.equal(saved.label, "再開の試験");
+    await until2(async () => (await two.call("list_agents")).savedConversations.filter(s => s.resumable).length === 2);
+    const listed = (await two.call("list_agents")).savedConversations;
+    const saved = listed.find(s => s.label === "再開の試験"), cut = listed.find(s => s.label === "途中で落ちる");
+    assert.equal(saved.interruptedTurn, undefined);
+    assert.ok(Date.parse(cut.interruptedTurn.startedAt));
+    assert.equal(cut.childPid, undefined, "PIDは返さない");
+    await until2(async () => (await two.call("list_agents")).savedConversations.find(s => s.label === "途中で落ちる").interruptedTurn.childStillRunning === false);
     const next = await two.call("run_agent", { ...base, task: "SECOND", conversation_id: saved.conversationId });
     assert.equal(next.status, "succeeded", next.error);
     assert.equal(next.resumed, true);
@@ -561,7 +568,7 @@ test("MCP経由: サーバーが強制終了しても、保存した会話を一
     assert.equal((await two.call("close_conversation", { conversation_id: saved.conversationId })).saved, true);
     // 本文は台帳・実行記録のどちらにも残さない
     const data = path.join(work, "data");
-    for (const f of readdirSync(data)) assert.doesNotMatch(readFileSync(path.join(data, f), "latin1"), /FIRST|MORE|SECOND|FORKED/, f);
+    for (const f of readdirSync(data)) assert.doesNotMatch(readFileSync(path.join(data, f), "latin1"), /FIRST|MORE|SECOND|FORKED|UNFINISHED/, f);
   } finally { await one.client.close().catch(() => {}); await two?.client.close(); }
 });
 async function until2(fn) { for (let i = 0; i < 100; i++) { if (await fn()) return; await wait(30); } throw new Error("条件を満たしません"); }

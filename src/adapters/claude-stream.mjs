@@ -293,6 +293,7 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
         permissionMode: init?.permissionMode ?? "unreported", continuation: "native-process", verifiedBy: "system/init" };
     },
     get alive() { return !closed && !dead && proc.alive; },
+    get pid() { return proc.child.pid; },
     get nativeId() { return nativeId; },
     get previousIds() { return [...previousIds]; },
     get checkpoint() { return checkpoint; },
