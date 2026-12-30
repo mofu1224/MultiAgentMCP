@@ -243,11 +243,11 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
       const conflicting = await call("run_agent", { ...req, isolation: "brokered", permission: "full-access" });
       assert.equal(conflicting.status, "rejected");
       assert.match(conflicting.error, /brokered/);
-      assert.equal(toolNames.length, 17);
+      assert.equal(toolNames.length, 21);
     } else {
       // MXCが無いOSでは動かない機能を公開しない
       for (const name of ["run_brokered_agent", "run_isolated_code", "sandbox_status"]) assert.ok(!toolNames.includes(name), name);
-      assert.equal(toolNames.length, 14);
+      assert.equal(toolNames.length, 18);
       assert.ok((await call("run_agent", { ...req, isolation: "brokered", permission: "read-only" })).error, "isolationは入力項目にない");
       assert.match(client.getInstructions(), /このOS.*除去済み/s);
       assert.equal((await call("get_policy")).fixedControl.brokeredIsolation, false);

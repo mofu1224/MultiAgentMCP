@@ -5,7 +5,7 @@ import { parseClaudeModels } from "./claude-models.mjs";
 import path from "node:path";
 import { ROOT } from "../config.mjs";
 import { claudeInference } from "../inference-only.mjs";
-import { openClaudeSession } from "../adapters/claude-stream.mjs";
+import { openClaudeSession, deleteClaudeSessions } from "../adapters/claude-stream.mjs";
 import { FEATURES } from "../platform.mjs";
 
 const READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "LS", "WebSearch", "WebFetch"];
@@ -64,10 +64,12 @@ export default function create(id, cfg = {}) {
       inferenceBackend: "claude-tools-empty", jsonSchema: true,
       permissions: FEATURES.claudeRestricted ? ["full-access", "read-only", "workspace-write"] : ["full-access"],
       session: { adapter: "claude stream-json", permissions: ["full-access"], nativeContinuation: true,
-        modelSwitch: true, effortSwitch: false, persistence: "none", jsonSchema: "prompt-validated" } },
+        modelSwitch: true, effortSwitch: true, persistence: "none（persist指定時だけ保存）", jsonSchema: "prompt-validated",
+        resume: true, fork: true, steer: true, commands: "dynamic（list_agent_commandsで取得）" } },
     infer: req => claudeInference(req, command),
     // full-access会話の継続用セッション。制限権限（restricted＋専用MXCシェル）は下のrunを維持する。
     openSession: opts => openClaudeSession({ command, ...opts }),
+    deleteSaved: async opts => deleteClaudeSessions(opts),
 
     async available() {
       return resolveCommand(command) ? { ok: true } : { ok: false, reason: `${command} が PATH にありません` };

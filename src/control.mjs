@@ -56,6 +56,23 @@ export const runShape = {
 // brokeredを提供しないOSでは入力項目自体を公開しない（strictのため指定すると入力検証で拒否される）。
 if (!FEATURES.brokered) { delete runShape.isolation; delete runShape.max_steps; }
 export const runRequest = z.object(runShape).strict();
+// 会話の保存・再開に関する入力。子制御だけが使い、実行（Runner）の固定スキーマには含めない。
+export const conversationShape = {
+  persist: z.boolean().optional().describe("会話を保存し、子の異常終了・自動解放・サーバー再起動の後も同じconversation_idで続ける。full-accessのCodex/Claude専用。既定は保存しない（履歴は実行先CLIの会話記録に残る）"),
+  label: z.string().min(1).max(200).optional().describe("会話の目印。再起動後にlist_agentsで見分けるための短い名前（本文・秘密を書かない）"),
+  fork_session_id: z.string().uuid().optional().describe("実行先CLI自身の会話ID（Codexのthread/session ID、Claudeのsession ID）から分岐して新しい会話を始める。元の会話は変更しない"),
+};
+const commandArgs = z.string().max(100000).optional();
+export const commandRequest = z.object({
+  conversation_id: z.string().uuid().optional().describe("実行する会話。省略時は新しい会話を始める（provider/model/effort/cwdが必須）"),
+  command: z.string().regex(/^\/?[\w][\w:.-]{0,199}$/).describe("コマンド名（先頭の/は任意）。list_agent_commandsの一覧にあるもの"),
+  args: commandArgs.describe("コマンドの引数"),
+  provider: identifier.optional(), model: identifier.optional(), effort: identifier.optional(),
+  cwd: runShape.cwd, permission: z.literal("full-access").optional(),
+  timeout_ms: runShape.timeout_ms, include_details: runShape.include_details, notify_progress: runShape.notify_progress,
+  persist: conversationShape.persist, label: conversationShape.label,
+  background: z.boolean().optional().describe("trueならjobIdを即返し、wait_agents・get_agentで結果を取る。既定は完了を待つ"),
+}).strict();
 // run_brokered_agentは通常ツールの既定値から分離し、制限権限を必須にする。
 export const brokeredRequest = FEATURES.brokered ? z.object({ ...runShape,
   permission: z.enum(RESTRICTED_PERMISSIONS).describe("必須。brokered操作子の権限上限"),

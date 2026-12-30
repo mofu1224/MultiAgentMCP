@@ -115,7 +115,14 @@ test("Claudeアダプター: 同じプロセスで継続し、interruptと実効
     const refused = await turn(session, "t3b", "X", { model: "reject-me" });
     assert.equal(refused.ok, false);
     assert.equal(refused.broken, undefined, "切替拒否では会話を壊さない");
-    assert.match((await turn(session, "t3c", "X", { model: "c2", effort: "high" })).error, /Effort変更に未対応/);
+    // Effort切替はapply_flag_settings→get_settingsで反映を照合する。反映されなければ失敗を返し、会話は続けられる。
+    const effort = await turn(session, "t3c", "X", { model: "c2", effort: "high" });
+    assert.equal(effort.ok, true, effort.error);
+    assert.equal(JSON.parse(effort.text).effort, "high");
+    const unsupported = await turn(session, "t3d", "X", { model: "c2", effort: "nope" });
+    assert.match(unsupported.error, /Effortを切り替えられませんでした/);
+    assert.equal(unsupported.broken, undefined);
+    assert.equal(JSON.parse((await turn(session, "t3e", "X", { model: "c2" })).text).effort, "low");
     const ctrl = new AbortController();
     const hanging = turn(session, "t4", "HANG", { model: "c2", signal: ctrl.signal });
     await new Promise(r => setTimeout(r, 100));

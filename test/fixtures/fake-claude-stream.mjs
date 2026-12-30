@@ -1,39 +1,116 @@
 // claude -p --input-format stream-json の試験用模擬。モデル通信はしない。
+// 実CLI 2.1.358で観測した受領通知（command_lifecycle・再送されたuserメッセージ）、再開・分岐、制御要求、累計費用の形を返す。
+// FAKE_STORE: 会話記録のフォルダ（未指定なら保存なし）。FAKE_LEGACY: 受領通知と新しい制御要求の無い古いCLIを模擬する。
 import readline from "node:readline";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
 
-const arg = name => { const i = process.argv.indexOf(name); return i >= 0 ? process.argv[i + 1] : null; };
+const argv = process.argv.slice(2);
+const arg = name => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; };
 const out = message => process.stdout.write(`${JSON.stringify(message)}\n`);
-const memory = [], used = new Set();
-let pending = null, model = arg("--model");
+const legacy = !!process.env.FAKE_LEGACY, noPersist = argv.includes("--no-session-persistence");
+const file = id => path.join(process.env.FAKE_STORE || "", `${id}.jsonl`);
+let sessionId = arg("--session-id") || randomUUID(), saved = { memory: [], cost: 0 };
+if (arg("--resume")) {
+  if (!process.env.FAKE_STORE || !existsSync(file(arg("--resume")))) {
+    process.stderr.write(`No conversation found with session ID: ${arg("--resume")}\n`);
+    process.exit(1);
+  }
+  saved = JSON.parse(readFileSync(file(arg("--resume")), "utf8"));
+  if (!argv.includes("--fork-session")) sessionId = arg("--resume");
+  if (arg("--resume-session-at")) saved.memory = saved.memory.slice(0, Number(arg("--resume-session-at").split("-")[1])); // at-<件数>
+}
+let { memory, cost } = saved;
+const save = () => { if (!noPersist && process.env.FAKE_STORE) writeFileSync(file(sessionId), JSON.stringify({ memory, cost })); };
+const used = new Set(), queue = [];
+let pending = null, model = arg("--model"), effort = arg("--effort");
 
-function result(subtype, text, isError = false) {
+const lifecycle = (uuid, state) => { if (!legacy && uuid) out({ type: "command_lifecycle", command_uuid: uuid, state, session_id: sessionId }); };
+const replay = (uuid, content) => { if (!legacy && argv.includes("--replay-user-messages")) out({ type: "user", isReplay: true, uuid, message: { role: "user", content } }); };
+const init = () => out({ type: "system", subtype: "init", model: process.env.FAKE_MODEL_OVERRIDE || model,
+  permissionMode: arg("--permission-mode"), session_id: sessionId });
+
+function result(subtype, text, isError = false, extra = {}) {
   used.add(model);
-  out({ type: "result", subtype, is_error: isError, result: text, usage: { output_tokens: 1 },
-    modelUsage: Object.fromEntries([...used].map(m => [m, {}])), num_turns: 1 }); // 実CLI同様に会話の累計
+  save();
+  out({ type: "result", subtype, is_error: isError, result: text, session_id: sessionId, total_cost_usd: cost,
+    usage: { input_tokens: 10, cache_read_input_tokens: 1000 * Math.max(0, memory.length - 1), cache_creation_input_tokens: 1000, output_tokens: 1 },
+    modelUsage: Object.fromEntries([...used].map(m => [m, { contextWindow: 200000 }])), num_turns: 1, ...extra }); // 実CLI同様に会話の累計
+  if (pending?.uuid) lifecycle(pending.uuid, isError ? "cancelled" : "completed");
   pending = null;
+  next();
+}
+const respond = text => {
+  memory.push(text); cost += 1;
+  out({ type: "assistant", uuid: `at-${memory.length}`, message: { content: [{ type: "text", text: "ok" }] } });
+  result("success", JSON.stringify({ memory, model, effort, noPersist, pid: process.pid }));
+};
+
+function next() {
+  if (pending || !queue.length) return;
+  const { uuid, text } = queue.shift();
+  pending = { uuid, ignore: text.includes("IGNORE") };
+  lifecycle(uuid, "started");
+  init();
+  replay(uuid, text);
+  if (text === "/context") return result("success", `context ${memory.length}`, false, { local_command: "context" });
+  if (text.startsWith("/compact")) {
+    if (memory.length < 2) { cost += 0; return result("success", "Not enough messages to compact.", false, { local_command: "compact" }); }
+    const before = memory.length;
+    memory = [`SUMMARY(${before})`]; cost += 1;
+    out({ type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "manual", pre_tokens: before * 1000, post_tokens: 1000 } });
+    return result("success", "", false, { local_command: "compact" });
+  }
+  if (text === "/clear") {
+    sessionId = randomUUID(); memory = []; cost = 0;
+    out({ type: "conversation_reset", new_conversation_id: sessionId });
+    init();
+    return result("success", "", false, { local_command: "clear" });
+  }
+  out({ type: "assistant", message: { content: [{ type: "tool_use", id: "b1", name: "Bash" }], usage: { input_tokens: 10, cache_read_input_tokens: 1000 * memory.length, cache_creation_input_tokens: 1000 } } });
+  if (text.includes("HANG") || text.includes("IGNORE")) return;
+  const finishTool = () => {
+    if (!pending) return;
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "b1", is_error: false }] } });
+    // ツールの合間に届いていた途中指示は、同じターンの続きへ取り込まれる
+    if (text.includes("TOOL")) for (const steer of queue.splice(0)) { replay(steer.uuid, steer.text); lifecycle(steer.uuid, "started"); memory.push(steer.text); }
+    respond(text);
+    if (text.includes("DIE_AFTER")) setTimeout(() => process.exit(3), 20); // 応答後、待機中に異常終了する
+    if (text.includes("SPONTANEOUS")) setTimeout(() => { pending = {}; init(); setTimeout(() => result("success", "background task"), 60); }, 20); // 背景タスクの完了による自発的なターン
+  };
+  if (text.includes("DIE_NOW")) { memory.push(text); save(); return process.exit(3); } // 応答前に異常終了する
+  if (/TOOL|SLOW/.test(text)) return void setTimeout(finishTool, Number(process.env.FAKE_SLOW_MS || 150));
+  finishTool();
 }
 
 readline.createInterface({ input: process.stdin }).on("line", line => {
   const msg = JSON.parse(line);
-  if (msg.type === "user") {
-    const text = msg.message.content;
-    out({ type: "system", subtype: "init", model: process.env.FAKE_MODEL_OVERRIDE || model,
-      permissionMode: arg("--permission-mode"), session_id: "s1" });
-    out({ type: "assistant", message: { content: [{ type: "tool_use", id: "b1", name: "Bash" }] } });
-    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "b1", is_error: false }] } });
-    if (text.includes("HANG") || text.includes("IGNORE")) { pending = { ignore: text.includes("IGNORE") }; return; }
-    memory.push(text);
-    if (text.includes("DIE_AFTER")) setTimeout(() => process.exit(3), 20); // 応答後、待機中に異常終了する
-    return result("success", JSON.stringify({ memory, model, effort: arg("--effort"), noPersist: process.argv.includes("--no-session-persistence") }));
-  }
-  if (msg.type === "control_request" && msg.request?.subtype === "set_model") {
-    if (msg.request.model === "reject-me")
-      return out({ type: "control_response", response: { subtype: "error", request_id: msg.request_id, error: "unknown model" } });
+  if (msg.type === "user") { lifecycle(msg.uuid, "queued"); queue.push({ uuid: msg.uuid, text: msg.message.content }); return next(); }
+  if (msg.type !== "control_request") return;
+  const ok = response => out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, ...(response && { response }) } });
+  const refuse = error => out({ type: "control_response", response: { subtype: "error", request_id: msg.request_id, error } });
+  const { subtype } = msg.request;
+  if (subtype === "set_model") {
+    if (msg.request.model === "reject-me") return refuse("unknown model");
     model = msg.request.model;
-    return out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { model } } });
+    return ok({ model });
   }
-  if (msg.type === "control_request" && msg.request?.subtype === "interrupt") {
-    out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id } });
+  if (subtype === "interrupt") {
+    ok({});
     if (pending && !pending.ignore) result("error_during_execution", "interrupted", true);
+    return;
   }
+  if (legacy) return refuse(`Unsupported control request subtype: ${subtype}`);
+  if (subtype === "initialize") return ok({ commands: [
+    { name: "compact", description: "圧縮" }, { name: "context", description: "文脈" }, { name: "clear", description: "消去", aliases: ["reset"] },
+    { name: "model", description: "モデル変更" }, { name: "usage", description: "使用量", aliases: ["cost"] }, { name: "speed", description: "別名", aliases: ["fast"] } ] });
+  if (subtype === "apply_flag_settings") { if (msg.request.settings.effortLevel !== "nope") effort = msg.request.settings.effortLevel; return ok(); }
+  if (subtype === "get_settings") return ok({ applied: { model, effort } });
+  if (subtype === "cancel_async_message") {
+    const i = queue.findIndex(q => q.uuid === msg.request.message_uuid);
+    if (i >= 0) { queue.splice(i, 1); lifecycle(msg.request.message_uuid, "cancelled"); }
+    return ok({ cancelled: i >= 0 });
+  }
+  refuse(`Unsupported control request subtype: ${subtype}`);
 });

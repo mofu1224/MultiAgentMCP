@@ -23,6 +23,10 @@
 - 親providerの継承 → 親が明示し許可リストで検証したprovider/model/effort
 - `control/execution.rs`（実行枠の即時拒否） → 既存Runner/Coordinator（同じdataDirの全MCPプロセスで共有するSQLite枠。待機してから実行）
 
+## 本プロジェクトの追加（原典に無いもの）
+
+`session-store.mjs`（保存した会話の台帳）、`control.mjs` の再開・分岐・途中指示・コマンド実行。会話の本文は実行先CLIの記録に任せ、原典のrollout保存・thread storeは移植していない。
+
 ## 除外
 
 ThreadManager・rollout/履歴保存・agent graph store・guardian/承認・service tier・rollout budget reminder・nickname・AgentPath木・原典のresidency/eviction基盤・root handoff・telemetry/otel。常駐上限と未使用時間による解放は本プロジェクトの簡略実装であり、停止確認後に枠を返す。

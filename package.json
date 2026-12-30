@@ -6,6 +6,7 @@
   "scripts": {
     "test": "node --test --test-timeout=60000 test/*.test.mjs",
     "test:smoke": "node test/smoke.mjs",
+    "test:cli": "node test/cli-offline.mjs",
     "check:release": "node tools/check-release.mjs",
     "verify:install": "node tools/verify-install.mjs",
     "start": "node src/server.mjs"

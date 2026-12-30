@@ -11,7 +11,7 @@ npm run check:release
 npm audit --omit=dev
 ```
 
-`npm test` は模擬CLI・一時設定を使い、モデル生成・ホスト登録・本番予算の初期化を行わない。実CLIの一覧確認は `npm run test:smoke`、実生成はREADME記載の個別スクリプトで行う。実生成は利用枠を消費するため、CIでは実行しない。
+`npm test` は模擬CLI・一時設定を使い、モデル生成・ホスト登録・本番予算の初期化を行わない。実CLIの一覧確認は `npm run test:smoke`、実物のCodex・Claude Code CLIを模擬APIにつなぐ通し試験は `npm run test:cli`（ログイン・利用枠なし。アダプターの変更時とCLIの更新時に行う）、実生成はREADME記載の個別スクリプトで行う。実生成は利用枠を消費するため、CIでは実行しない。
 
 変更には対象の回帰試験を追加する。MCPのSchema・親向けinstructions・READMEも実装と合わせる。OS依存の機能は `src/platform.mjs` で判定し、非対応時に弱い実行方式へ切り替えない。
 
