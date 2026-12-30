@@ -30,6 +30,7 @@ type: changelog
 
 ### 失敗したときの判断
 
+- 期限切れの結果に、どの期限に達したかと `timeout_ms` で延ばせることを書くようにした（従来は「中断されました」だけで、利用者の取消と見分けにくかった）。
 - 失敗した結果に、種類を表す `errorKind`（`usage_limit`・`rate_limit`・`overloaded`・`network`・`auth`・`model_unavailable`・`context_full`・`refused`・`invalid_output`・`child_lost`）と、分かる場合は再び使える時刻 `retryAt` を付けた。親が文面を読み解かずに、待つ・別の実行先へ移す・圧縮する・利用者に頼む、を選べる。実行先が構造化して報告した値だけから決め、分からなければ付けない。`usage_summary` にも種類ごとの件数を出す。
 
 ### キャッシュと使用量

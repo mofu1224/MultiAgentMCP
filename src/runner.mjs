@@ -279,7 +279,9 @@ export class Runner {
         ...(res.isolationEvidence && { isolationEvidence: res.isolationEvidence }),
         ...(res.brokerSteps && { brokerSteps: res.brokerSteps }),
         ...(res.effective && { effective: res.effective }),
-        ...(res.error && { error: String(res.error).slice(0, 4000) }),
+        // 期限切れは「中断されました」だけでは利用者の取消と区別できない。どの期限かと、延ばせることを伝える。
+        ...(status === "timeout" ? { error: `実行の期限（${Math.round(checked.timeoutMs / 1000)}秒。待機を含む）に達したため中断しました。長い作業はtimeout_msで延ばせます（最大${Math.round(Math.min(this.cfg.policy.maxTimeoutMs, CONTROL.maxTimeoutMs) / 1000)}秒）${res.broken ? `。${res.broken}` : ""}` }
+          : res.error && { error: String(res.error).slice(0, 4000) }),
         ...(failure && { errorKind: failure.kind, ...(failure.retryAt && { retryAt: failure.retryAt }) }),
         ...((v.warnings.length || res.warnings?.length) && { warnings: [...v.warnings, ...(res.warnings || [])] }),
       };

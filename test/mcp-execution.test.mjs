@@ -151,6 +151,7 @@ test("MCP経由で許可済み指定を実行し、許可取消・未指定を�
     assert.equal((await waitJob(pending.jobId)).status, "cancelled");
     const timed = await call("run_agent", { ...req, task: "WAIT_FOR_CANCEL", timeout_ms: 100 });
     assert.equal(timed.status, "timeout");
+    assert.match(timed.error, /期限（\d+秒.*timeout_ms/);
     assert.equal(timed.usage, undefined);
     assert.equal((await call("close_conversation", { conversation_id: first.conversationId })).closed, true);
     assert.ok((await call("get_agent", { job_id: first.jobId })).error);
