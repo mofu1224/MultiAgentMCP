@@ -163,7 +163,10 @@ async function check(provider, api) {
       assert.equal(started.backgroundTasks?.length, 1);
       const later = await mcp.call("wait_agents", { timeout_ms: 20000, include_results: true });
       assert.match(later.results.at(-1).followUps[0].output, /MARKS:M24/);
-      await mcp.call("close_conversation", { conversation_id: started.conversationId });
+      // 次の依頼の途中で背景の作業が終わっても、依頼の結果と取り違えない
+      const overlapped = await run("M25 BG");
+      assert.match(marks(await run("M26 SLOW", { conversation_id: overlapped.conversationId })), /^M25,M26$/);
+      for (const c of [started, overlapped]) await mcp.call("close_conversation", { conversation_id: c.conversationId });
       step("背景の作業の完了後に届く報告");
     }
 

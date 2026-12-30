@@ -94,7 +94,11 @@ function next() {
     if (text.includes("BACKGROUND")) out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_type: "local_bash", description: "試験を背景で実行" }, { task_type: "monitor", description: "監視", ambient: true }] });
     respond(text);
     if (text.includes("BACKGROUND")) {
-      const report = () => { out({ type: "system", subtype: "background_tasks_changed", tasks: [] }); init(); result("success", "背景の試験に合格"); };
+      const report = () => {
+        if (pending) return void setTimeout(report, 20); // 実CLI同様、依頼のターンの途中には割り込まない
+        pending = {}; // 続きのターンの間に届いた依頼は、その後に始める
+        out({ type: "system", subtype: "background_tasks_changed", tasks: [] }); init(); result("success", "背景の試験に合格");
+      };
       if (text.includes("NOW")) report(); else if (!text.includes("FOREVER")) setTimeout(report, 200);
     }
     if (text.includes("DIE_AFTER")) setTimeout(() => process.exit(3), 20); // 応答後、待機中に異常終了する
