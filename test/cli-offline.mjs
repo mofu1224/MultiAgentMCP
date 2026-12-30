@@ -158,6 +158,15 @@ async function check(provider, api) {
     await mcp.call("close_conversation", { conversation_id: working.conversationId });
     step("実行中の様子（使っている道具）");
 
+    if (provider === "claude") { // 背景で始めた作業の完了後に、子が自発的に返す報告を受け取る
+      const started = await run("M24 BG");
+      assert.equal(started.backgroundTasks?.length, 1);
+      const later = await mcp.call("wait_agents", { timeout_ms: 20000, include_results: true });
+      assert.match(later.results.at(-1).followUps[0].output, /MARKS:M24/);
+      await mcp.call("close_conversation", { conversation_id: started.conversationId });
+      step("背景の作業の完了後に届く報告");
+    }
+
     // ログインしていない環境では、利用枠を読めない理由が返る（読めた場合の形は模擬CLIで試験する）。
     const { available, reason } = (await mcp.call("get_usage_limits", { provider })).limits[provider];
     assert.equal(available, false);

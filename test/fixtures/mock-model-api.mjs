@@ -1,6 +1,6 @@
 // 実物のCLIをモデル通信なしで動かすための、Anthropic Messages / OpenAI Responses の最小の模擬API（127.0.0.1だけで待ち受ける）。
 // 応答は、受け取った会話に含まれる目印（M1・M2…）の一覧。履歴が引き継がれたかを目印で確かめられる。
-// 目印の直後に HANG があれば応答を止め、SLOW なら少し遅らせ、TOOL ならシェルを1回使わせ、FAIL_* なら実際のAPIと同じ形の失敗を返す。キャッシュは2回目以降の入力が当たった形で報告する。
+// 目印の直後に HANG があれば応答を止め、SLOW なら少し遅らせ、TOOL ならシェルを1回使わせ、BG なら背景で1回使わせ、FAIL_* なら実際のAPIと同じ形の失敗を返す。キャッシュは2回目以降の入力が当たった形で報告する。
 import http from "node:http";
 import zlib from "node:zlib";
 
@@ -42,7 +42,7 @@ export async function startMockApi() {
     const marks = [...new Set(messages.map(textOf).join("\n").match(/\bM\d+\b/g) || [])];
     const text = `MARKS:${marks.join(",")}`;
     // 取り消した依頼も履歴に残る（次の依頼と1つのメッセージにまとまることもある）ため、停止・遅延は最後の目印の直後の指定だけで判断する。
-    const mode = messages.map(textOf).join("\n").match(/\bM\d+\b(?: (?:HANG|SLOW|TOOL|FAIL_[A-Z]+)\b)?/g)?.at(-1).split(" ")[1];
+    const mode = messages.map(textOf).join("\n").match(/\bM\d+\b(?: (?:HANG|SLOW|TOOL|BG|FAIL_[A-Z]+)\b)?/g)?.at(-1).split(" ")[1];
     const reject = api => {
       const [status, type, message, extra] = FAILURES[api][mode];
       requests.push({ api, model: body.model, latest, failed: mode });
@@ -51,6 +51,7 @@ export async function startMockApi() {
       return json({ type: "error", error: { type, message, ...extra } });
     };
     const useTool = mode === "TOOL" && !/TOOL_DONE/.test(latest);
+    const background = mode === "BG" && !/running in background/i.test(messages.map(textOf).join("\n"));
     const pause = async () => {
       if (mode === "HANG") await new Promise(resolve => res.on("close", resolve));
       else if (mode === "SLOW") await delay(1500);
@@ -65,9 +66,9 @@ export async function startMockApi() {
       if (!body.stream) return json({ ...base, content: [{ type: "text", text }], stop_reason: "end_turn", usage });
       res.writeHead(200, { "content-type": "text/event-stream" });
       event("message_start", { message: { ...base, content: [], stop_reason: null, usage } });
-      if (useTool && body.tools?.some(t => t.name === "Bash")) {
+      if ((useTool || background) && body.tools?.some(t => t.name === "Bash")) {
         event("content_block_start", { index: 0, content_block: { type: "tool_use", id: `toolu_${requests.length}`, name: "Bash", input: {} } });
-        event("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify({ command: TOOL_COMMAND, description: "wait" }) } });
+        event("content_block_delta", { index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify({ command: TOOL_COMMAND, description: "wait", ...(background && { run_in_background: true }) }) } });
         event("content_block_stop", { index: 0 });
         event("message_delta", { delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 5 } });
         event("message_stop", {});

@@ -31,4 +31,5 @@
 
 ## 失敗と完了
 - errorKindで次の手を決める。usage_limit=retryAtまで待つか別の実行先へ移す。rate_limit・overloaded・network=少し待って続ける。context_full=compactするか、要約を渡して新しい会話にする。auth・model_unavailable=再試行せず利用者へ報告する。refused=言い換えて迂回しない。invalid_output=出力がjson_schemaに不適合。child_lost=子の異常終了。
+- 結果にbackgroundTasksがあれば、子はまだ背景で作業している。job_idsを省略してwait_agentsで待つと、終わった後の報告がfollowUpsに届く。会話を閉じるとその作業は止まる。
 - 完了はstatusと最終出力に加え、重要度に応じて実ファイル・試験結果で確認する。子の成功宣言だけを根拠にしない。失敗・制限・未検証の範囲を報告する。

@@ -275,6 +275,7 @@ export class Runner {
         ...(structured !== undefined && { structured }), usage: res.usage || {},
         ...(normalizeUsage(res.usage) && { tokens: describeTokens(normalizeUsage(res.usage)) }),
         ...(res.context && { context: res.context }),
+        ...(res.backgroundTasks?.length && { backgroundTasks: res.backgroundTasks }),
         toolUsage: res.toolUsage || {},
         ...(res.isolationEvidence && { isolationEvidence: res.isolationEvidence }),
         ...(res.brokerSteps && { brokerSteps: res.brokerSteps }),

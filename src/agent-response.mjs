@@ -2,7 +2,7 @@
 export function agentResult(result, { include_details = false } = {}) {
   if (include_details) return { ...result };
   const compact = {};
-  for (const key of ["runId", "jobId", "conversationId", "status", "error", "errorKind", "retryAt", "warnings", "knownModels", "supportedEfforts", "resumed", "resumable"])
+  for (const key of ["runId", "jobId", "conversationId", "status", "error", "errorKind", "retryAt", "warnings", "knownModels", "supportedEfforts", "resumed", "resumable", "backgroundTasks", "followUps"])
     if (result[key] !== undefined) compact[key] = result[key];
   if (result.structured !== undefined) compact.structured = result.structured;
   if (result.structured === undefined || result.status !== "succeeded")

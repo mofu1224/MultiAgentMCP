@@ -16,6 +16,8 @@
 //   以下は対応する実行先だけが持つ（capabilities.sessionのresume・fork・steer・commandsで公開する）:
 //   alive / pid / nativeId / usageBaseline / checkpoint / previousIds: 生存・再開に使う会話ID（未確定はnull）・累計使用量・
 //     直近の応答の位置（分岐先の resume.at に使う。未観測はundefined）・消去等で離れた旧ID
+//   backgroundTasks / onFollowUp: ターンが終わっても子が背景で続けている作業と、それが終わって子が自発的に返した応答
+//     { turnId（直前のターン）, text, ok, usage } の受取り口
 //   steer({ turnId, text }): 実行中のターンへ追加指示を渡す。受け付けられなければ例外。結果は同じターンにまとめる
 //   command({ name, args, ...turnと同じ }): ハーネスのコマンドを1件実行する。戻り値はturnと同じ
 //   listCommands(): 実行できるコマンドの一覧
