@@ -225,7 +225,11 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
     const firstResult = (await call("get_agent", { job_id: first.jobId, include_details: true })).result;
     assert.equal(firstResult.permission, "full-access");
     assert.equal(firstResult.isolation, "full-access");
-    const second = await call("send_agent_message", { ...req, task: "SECOND", conversation_id: first.conversationId });
+    // provider・cwd・権限は会話から補い、モデル・Effortの明示と、食い違う指定の拒否は変えない
+    assert.ok((await call("send_agent_message", { task: "X", conversation_id: first.conversationId })).error);
+    assert.match((await call("send_agent_message", { ...req, cwd: path.dirname(dir), task: "X", conversation_id: first.conversationId })).error, /provider\/cwdを変更できません/);
+    assert.match((await call("send_agent_message", { model: "chosen", effort: "deep", task: "X", conversation_id: "00000000-0000-4000-8000-000000000000" })).error, /会話が存在しません|provider/);
+    const second = await call("send_agent_message", { model: "chosen", effort: "deep", task: "SECOND", conversation_id: first.conversationId });
     const both = await call("wait_agents", { job_ids: [first.jobId, second.jobId], timeout_ms: 5000, wait_for: "all", include_results: true });
     assert.deepEqual(both.results.map(r => [r.jobId, r.status]), [[second.jobId, "succeeded"]], "終了通知を受け取り済みのジョブの本文は重ねて返さない");
     assert.ok(both.results[0].output);

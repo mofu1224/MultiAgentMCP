@@ -21,7 +21,7 @@
 - include_events・include_details・notify_progressは、障害調査や実行情報の確認のときだけ使う。
 
 ## 会話の継続
-- 追加の依頼はsend_agent_messageで同じ会話へ送る（過去の入力は再送されない）。provider/cwd/権限/隔離方式は会話に固定。同じ会話への同時ターンは行わない。
+- 追加の依頼はsend_agent_messageで同じ会話へ送る（過去の入力は再送されない）。model/effortは毎回明示し、会話に固定のprovider/cwd/権限は省略してよい。同じ会話への同時ターンは行わない。
 - 複数回に分ける・長い・後で再開する作業は、開始時にpersist:trueとlabelを付ける（full-accessのCodex/Claudeだけ。実行先CLIの記録に残るため、秘密を扱う作業には付けない）。保存していない会話は、子の異常終了・30分の未使用や常駐数の上限による自動解放・サーバー再起動の後に続けられない。
 - resumable:trueの失敗は、作業場所の状態を確かめてから同じ会話へ次の入力を送る。途中まで実行された可能性があるため、同じ依頼を繰り返さない。再起動後はlist_agentsのsavedConversationsから探し、interruptedTurn.childStillRunningがtrueの間は再開しない。
 - 同じ前提から別案を試す・手分けするときは、前提を読ませた会話をfork_conversationで分岐する（読み直しが要らず、キャッシュも効く）。

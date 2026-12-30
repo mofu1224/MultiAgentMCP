@@ -558,6 +558,16 @@ export class ChildControl {
     throw new Error("子プロセスが動いていないため一覧を取得できません。会話を1ターン実行した後に取得してください");
   }
 
+  /**
+   * 継続の入力で省略した、会話に固定の設定（provider/cwd/権限）を記録から補う。指定された値は通常どおり照合する。
+   * モデル・Effortは毎回の明示を求める規則のため補わない。隔離方式も、省略を緩和とみなして拒否する規則のため補わない。
+   */
+  continueRequest(input) {
+    const known = this.agents.get(input.conversation_id) || this.store?.peek(input.conversation_id);
+    if (!known) return input; // 会話が無い理由は、通常の受付で返す
+    return { provider: known.provider, ...(known.cwd && { cwd: known.cwd }), ...(known.permission && { permission: known.permission }), ...input };
+  }
+
   /** コマンド実行の入力を、会話に記録した設定で補う（省略時だけ。指定された値は通常どおり照合する）。 */
   commandRequest({ command, args, ...input }) {
     const known = input.conversation_id && (this.agents.get(input.conversation_id) || this.store?.peek(input.conversation_id));

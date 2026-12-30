@@ -8,7 +8,7 @@ import { Registry } from "./registry.mjs";
 import { RunLog } from "./runlog.mjs";
 import { Runner } from "./runner.mjs";
 import { loadAllowlist, allowedEntry } from "./allowlist.mjs";
-import { CONTROL, runRequest, brokeredRequest, conversationShape, commandRequest } from "./control.mjs";
+import { CONTROL, runShape, runRequest, brokeredRequest, conversationShape, commandRequest } from "./control.mjs";
 import { ChildControl } from "./child-control/control.mjs";
 import { Sandbox } from "./sandbox.mjs";
 import { readFileSync } from "node:fs";
@@ -150,9 +150,10 @@ server.registerTool("start_agent", {
 }, safe(async args => reply(agents.start(args))));
 
 server.registerTool("send_agent_message", {
-  description: "完了した会話へ追加入力して新しいジョブを開始する。native会話は新しい入力だけを同じ子へ送る（過去入力を再送しない）。provider/cwd/権限/隔離方式は変更不可。モデル・Effortは毎回明示し再検証する。同時ターンは不可（実行中の子への追加指示はsteer_agent）。persistの会話は子が落ちた後やサーバー再起動後も再開する",
-  inputSchema: runRequest.extend({ conversation_id: z.string().uuid(), label: conversationShape.label }),
-}, safe(async args => reply(agents.start(args))));
+  description: "完了した会話へ追加入力して新しいジョブを開始する。native会話は新しい入力だけを同じ子へ送る（過去入力を再送しない）。provider/cwd/権限は会話に固定で、省略すれば会話のものを使う。モデル・Effortは毎回明示し再検証する。同時ターンは不可（実行中の子への追加指示はsteer_agent）。persistの会話は子が落ちた後やサーバー再起動後も再開する",
+  inputSchema: runRequest.extend({ conversation_id: z.string().uuid(), label: conversationShape.label,
+    provider: runShape.provider.optional().describe("省略時は会話のもの（変更不可）") }),
+}, safe(async args => reply(agents.start(agents.continueRequest(args)))));
 
 server.registerTool("steer_agent", {
   description: "実行中の子へ、中断せずに追加の指示を渡す（方針の修正・情報の追加）。結果は同じjobIdにまとまる。Codex/Claudeのfull-access会話だけ対応。終わったジョブにはsend_agent_messageを使う",
