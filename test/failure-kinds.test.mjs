@@ -76,6 +76,25 @@ test("Claude（制限権限）: 1回実行の出力からも種類を読む", ()
   assert.equal(parseClaudeExecution(JSON.stringify({ type: "result", is_error: false })).failure, undefined);
 });
 
+test("OpenAI互換API: 200で返る失敗・空の応答・途中で切れた応答を成功にしない", async () => {
+  let body;
+  const server = http.createServer((req, res) => res.end(typeof body === "string" ? body : JSON.stringify(body)));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const provider = createHttp("x", { baseUrl: `http://127.0.0.1:${server.address().port}` });
+  const run = async value => { body = value; return provider.run({ model: "m1", prompt: "p", timeoutMs: 5000 }); };
+  const choice = (content, finish_reason) => ({ choices: [{ message: { content }, finish_reason }], usage: { prompt_tokens: 1, completion_tokens: 1 } });
+  try {
+    assert.deepEqual([(await run(choice("done", "stop"))).ok, (await run(choice("done"))).ok], [true, true]);
+    const upstream = await run({ error: { code: 429, message: "upstream busy" } });
+    assert.deepEqual([upstream.ok, upstream.failure], [false, { kind: "rate_limit" }]);
+    assert.equal((await run({ choices: [] })).ok, false);
+    assert.match((await run("<html>")).error, /JSONではありません/);
+    const cut = await run(choice("half", "length"));
+    assert.deepEqual([cut.ok, cut.text, cut.usage.prompt_tokens], [false, "half", 1]);
+    assert.deepEqual((await run(choice("", "content_filter"))).failure, { kind: "refused" });
+  } finally { server.close(); }
+});
+
 test("実行結果と集計: errorKind・retryAtを親へ返し、取消・期限切れには付けない", async () => {
   const server = http.createServer((req, res) => {
     if (req.url.endsWith("/models")) return res.end(JSON.stringify({ data: [{ id: "m1" }] }));

@@ -45,11 +45,24 @@ export default function create(id, cfg = {}) {
       const txt = await res.text();
       if (!res.ok) return { ok: false, error: `HTTP ${res.status}: ${txt.slice(0, 1500)}`, httpStatus: res.status,
         failure: httpFailure(res.status, txt, res.headers.get("retry-after")) };
-      const j = JSON.parse(txt);
-      const text = j.choices?.[0]?.message?.content ?? "";
+      let j;
+      try { j = JSON.parse(txt); } catch { return { ok: false, error: `応答がJSONではありません: ${txt.slice(0, 500)}` }; }
+      const choice = j?.choices?.[0];
+      // HTTP 200の本文で失敗を返すAPI（中継サービス等）がある。空の応答を成功として親へ渡さない。
+      const inner = j?.error || choice?.error;
+      if (inner || !choice) {
+        const status = Number(inner?.code) || res.status;
+        return { ok: false, error: `応答に結果がありません: ${txt.slice(0, 1500)}`, failure: httpFailure(status, JSON.stringify({ error: inner }), res.headers.get("retry-after")) };
+      }
+      const text = choice.message?.content ?? "";
+      const usage = j.usage || {}, modelUsed = j.model || model;
+      // 出力上限・内容制限で途中までになった応答も、完成した結果と区別する（本文は残す）。
+      if (["length", "content_filter"].includes(choice.finish_reason))
+        return { ok: false, text, usage, modelUsed, error: choice.finish_reason === "length" ? "出力の上限に達し、応答が途中で切れました" : "実行先の内容制限により応答が途中で止まりました",
+          ...(choice.finish_reason === "content_filter" && { failure: { kind: "refused" } }) };
       let structured;
       if (jsonSchema) try { structured = JSON.parse(text); } catch { /* 不正JSON */ }
-      return { ok: true, text, structured, usage: j.usage || {}, modelUsed: j.model || model };
+      return { ok: true, text, structured, usage, modelUsed };
     },
   };
 }
