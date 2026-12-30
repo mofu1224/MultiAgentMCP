@@ -69,6 +69,14 @@ function next() {
     return result("success", "", false, { local_command: "clear" });
   }
   out({ type: "assistant", message: { content: [{ type: "tool_use", id: "b1", name: "Bash" }], usage: { input_tokens: 10, cache_read_input_tokens: 1000 * memory.length, cache_creation_input_tokens: 1000 } } });
+  if (text.includes("WORK")) { // 本文・道具の開始・再試行を伝えたまま動き続ける（外から様子を見るため）
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "b1", is_error: false }] } });
+    out({ type: "assistant", message: { content: [{ type: "text", text: "調査を終えました" }] } });
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id: "w1", name: "Bash", input: { command: "npm test", description: "試験" } }] } });
+    out({ type: "assistant", parent_tool_use_id: "w1", message: { content: [{ type: "tool_use", id: "inner", name: "Read", input: {} }] } });
+    if (text.includes("RETRY")) out({ type: "system", subtype: "api_retry", attempt: 3, max_retries: 10, retry_delay_ms: 60000, error_status: 401, error: "authentication_failed" });
+    return;
+  }
   if (text.includes("HANG") || text.includes("IGNORE")) return;
   const [, failure] = text.match(/FAIL:(\S+)/) || []; // 実CLIと同じ形（errorの付いた合成メッセージ＋is_errorの結果）で失敗させる
   if (failure) {

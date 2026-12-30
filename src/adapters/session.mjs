@@ -10,6 +10,7 @@
 //     ・failure: { kind, retryAt? } 実行先が構造化して報告した失敗の種類（src/failure.mjs）
 //     ・停止を確認してから解決する（解決まで共有枠を返さない）。
 //     ・onEvent({ turnId, type: "turn_started"|"item_completed"|"turn_completed"|"turn_aborted"|"error", ... })
+//       type: "activity" は今していること（tool・done・message・plan・retry。child-control/activity.mjs）。状態は変えない
 //     ・broken: 会話を継続できない理由（取消後に停止せず強制終了した、通信が壊れた等）
 //   close() → 子プロセスの終了を待つ。
 //   以下は対応する実行先だけが持つ（capabilities.sessionのresume・fork・steer・commandsで公開する）:

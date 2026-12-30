@@ -8,6 +8,7 @@ import { AgentRegistry } from "./registry.mjs";
 import { Mailboxes } from "./mailbox.mjs";
 import { StatusChannel } from "./watch.mjs";
 import { AgentRuntime, RuntimeShuttingDown } from "./runtime.mjs";
+import { Activity } from "./activity.mjs";
 import { AgentStatus, statusFromEvent } from "./status.mjs";
 import { SessionStore } from "./session-store.mjs";
 import { normalizeUsage, addTokens, describeTokens } from "../usage.mjs";
@@ -78,6 +79,7 @@ export class ChildControl {
     if (job.result) return;
     if (progress.stage === "waiting" && job.status === "accepted") job.status = "queued";
     if (progress.stage === "running" && ["accepted", "queued"].includes(job.status)) job.status = "running";
+    if (progress.stage === "running") job.activity.start(); else job.activity.touch();
     this.#event(job, progress);
   }
   /** アダプター通知。現在のターン以外（遅延通知）は状態にも結果にも反映しない。 */
@@ -86,7 +88,10 @@ export class ChildControl {
     const next = statusFromEvent(event);
     if (next) agent.status.set(next);
     const job = this.jobs.get(agent.currentJobId);
-    if (job && !job.result) this.#event(job, { stage: `adapter:${event.type}`, ...(event.itemType && { item: event.itemType }) });
+    if (!job || job.result) return;
+    if (event.type === "activity") return job.activity.apply(event); // 細かい通知で直近のイベントを押し流さない
+    job.activity.touch();
+    this.#event(job, { stage: `adapter:${event.type}`, ...(event.itemType && { item: event.itemType }) });
   }
 
   #mode(req) {
@@ -272,7 +277,7 @@ export class ChildControl {
     const membership = this.runtime.admitStart();
     const jobId = randomUUID(), turnId = randomUUID();
     const job = { jobId, conversationId: agent.id, turnId, status: "accepted", createdAt: new Date().toISOString(),
-      sequence: 0, events: [], ctrl: new AbortController(), onProgress, membership, notify, command };
+      sequence: 0, events: [], ctrl: new AbortController(), activity: new Activity(), onProgress, membership, notify, command };
     agent.busy = true;
     agent.currentTurnId = turnId;
     agent.currentJobId = jobId;
@@ -458,7 +463,7 @@ export class ChildControl {
     return { jobId, conversationId: job.conversationId, status: job.status,
       ...(agent && { mode: agent.mode, agentStatus: agent.status.value.status }),
       events: job.events.filter(e => e.sequence > after), lastSequence: job.sequence,
-      ...(job.result && { result: job.result }) };
+      ...(job.result ? { result: job.result } : { activity: job.activity.describe() }) };
   }
   list() {
     return [...this.jobs.values()].map(j => ({
@@ -595,7 +600,8 @@ export class ChildControl {
     let message = done ? "待機が完了しました" : idle ? "実行中のバックグラウンドジョブと未読の終了通知がないため、待たずに戻りました" : "待機がタイムアウトしました";
     if (timeout_ms !== undefined && timeout_ms < timeout) message += `（要求timeout ${timeout_ms}msを最小値${timeout}msへ補正）`;
     return { timedOut: !done, ...(idle && !done && { idle: true }), message, completed: notices,
-      ...(ids && { jobs: ids.map(id => ({ jobId: id, status: this.jobs.get(id)?.status ?? "not_found" })) }) };
+      ...((ids || (!done && !idle)) && { jobs: (ids || [...this.jobs.values()].filter(j => !j.result && j.notify).map(j => j.jobId))
+        .map(id => ({ jobId: id, status: this.jobs.get(id)?.status ?? "not_found", ...(this.jobs.get(id)?.result === undefined && this.jobs.has(id) && { activity: this.jobs.get(id).activity.describe() }) })) }) };
   }
 
   // ---- 終了 ----

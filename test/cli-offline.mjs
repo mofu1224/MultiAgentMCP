@@ -139,6 +139,14 @@ async function check(provider, api) {
     }
     step(`ハーネスのコマンド（一覧${names.length}件）`);
 
+    const working = await mcp.call("start_agent", { ...base, task: "M21 TOOL" });
+    const activity = await until(async () => { const a = (await mcp.call("get_agent", { job_id: working.jobId })).activity; return a?.running && a; }, "道具の実行中の表示");
+    assert.match(activity.running[0].detail, /^sleep 1; echo TOOL_DONE$/);
+    await mcp.call("wait_agents", { job_ids: [working.jobId], timeout_ms: 20000 });
+    assert.match(marks((await mcp.call("get_agent", { job_id: working.jobId })).result), /M21/);
+    await mcp.call("close_conversation", { conversation_id: working.conversationId });
+    step("実行中の様子（使っている道具）");
+
     // 失敗の種類。Claudeは混雑・認証の失敗を数分かけて再試行するため、すぐに返る失敗だけを確かめる。
     const expected = { FAIL_CONTEXT: "context_full", FAIL_MODEL: "model_unavailable", ...(provider === "codex" && { FAIL_LIMIT: "usage_limit", FAIL_BUSY: "overloaded" }) };
     const failed = await Promise.all(Object.keys(expected).map(mode => mcp.call("run_agent", { ...base, task: `M30 ${mode}` })));

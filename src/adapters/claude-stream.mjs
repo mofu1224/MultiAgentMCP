@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { spawnLongLived } from "../proc.mjs";
 import { usageDelta } from "../usage.mjs";
-import { claudeFailure } from "../failure.mjs";
+import { claudeFailure, isoTime } from "../failure.mjs";
 import { awaitTurn, lineReader, cancelledBeforeInput } from "./session.mjs";
 import { sameClaudeModel } from "../providers/claude-models.mjs";
 
@@ -38,6 +38,13 @@ export function withSchemaInstruction(prompt, jsonSchema) {
 // 1回の結果で終わらず動き続ける操作は、親からのコマンド実行では受け付けない。
 export const CLAUDE_DENIED_COMMANDS = Object.freeze(["model", "effort", "fast", "advisor", "config", "settings", "permissions",
   "mcp", "login", "logout", "remote-control", "goal", "loop", "resume", "plugin", "reload-plugins"]);
+
+/** 道具の入力のうち、何をしているかが分かる項目を1つ選ぶ。 */
+export function claudeToolDetail(input) {
+  for (const key of ["command", "file_path", "notebook_path", "path", "pattern", "query", "url", "description", "skill"])
+    if (typeof input?.[key] === "string" && input[key]) return input[key];
+  return "";
+}
 
 /** 使用量のうち加算できる数値だけを足す（途中指示で複数の結果に分かれたターンの合算用）。 */
 function addUsage(a, b) {
@@ -129,9 +136,17 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
     const emit = event => current.onEvent?.({ turnId: current.turnId, ...event });
     if (ev.type === "system" && ev.subtype === "status" && ev.compact_result && ev.compact_result !== "success") current.compactError = String(ev.compact_error || ev.compact_result);
     if (ev.type === "system" && ev.subtype === "compact_boundary") current.compacted = ev.compact_metadata || {};
+    if (ev.type === "tool_progress") emit({ type: "activity" });
+    if (ev.type === "system" && ev.subtype === "api_retry") emit({ type: "activity", retry: {
+      reason: ev.usage_limit ? "usage_limit" : claudeFailure({ category: ev.error, status: ev.error_status, terminalReason: "api_error" })?.kind,
+      attempt: ev.attempt, maxAttempts: ev.max_retries, delayMs: ev.retry_delay_ms, resetsAt: isoTime(ev.usage_limit?.resets_at) } });
     const blocks = Array.isArray(ev.message?.content) ? ev.message.content : [];
     for (const block of blocks) {
       if (block.type === "tool_use" && ["Bash", "PowerShell"].includes(block.name)) current.shell.add(block.id);
+      // 子がさらに内部のサブエージェントへ任せた作業は、任せた道具（Task等）の実行中として見える。
+      if (block.type === "tool_use") emit({ type: "activity", ...(!ev.parent_tool_use_id && { tool: { id: block.id, name: block.name, detail: claudeToolDetail(block.input) } }) });
+      if (block.type === "tool_result") emit({ type: "activity", ...(!ev.parent_tool_use_id && { done: block.tool_use_id }) });
+      if (block.type === "text" && ev.type === "assistant" && !ev.parent_tool_use_id && !ev.error) emit({ type: "activity", message: block.text });
       if (block.type === "tool_result" && current.shell.has(block.tool_use_id) && !block.is_error) current.toolUsage.successfulShellCalls++;
     }
     if (ev.type === "assistant") {

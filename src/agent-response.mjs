@@ -21,6 +21,7 @@ export function agentState(state, options = {}) {
     compact.events = state.events;
     compact.lastSequence = state.lastSequence;
   }
+  if (state.activity) compact.activity = state.activity;
   if (state.result) compact.result = agentResult(state.result, options);
   return compact;
 }

@@ -131,6 +131,13 @@ function startTurn(id, params) {
     out({ method: "error", params: { error, willRetry: false, threadId: thread.id, turnId } });
     return finish(turnId, "failed", { error });
   }
+  if (text.includes("WORK")) { // 計画・道具の開始・再試行を伝えたまま動き続ける（外から様子を見るため）
+    out({ method: "turn/plan/updated", params: { threadId: thread.id, turnId, plan: [{ step: "調査", status: "completed" }, { step: "修正", status: "inProgress" }, { step: "試験", status: "pending" }] } });
+    out({ method: "item/completed", params: { threadId: thread.id, turnId, item: { type: "agentMessage", id: "w0", text: "調査を終えました" } } });
+    out({ method: "item/started", params: { threadId: thread.id, turnId, item: { type: "commandExecution", id: "w1", command: "/bin/bash -lc 'npm test'", commandActions: [{ type: "unknown", command: "npm test" }] } } });
+    if (text.includes("RETRY")) out({ method: "error", params: { error: { message: "Reconnecting... 1/5", codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } } }, willRetry: true, threadId: thread.id, turnId } });
+    return;
+  }
   const complete = () => {
     if (active?.id !== turnId) return;
     memory.push(...active.steers);

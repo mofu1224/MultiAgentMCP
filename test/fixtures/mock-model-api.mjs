@@ -86,12 +86,15 @@ export async function startMockApi() {
       requests.push({ api: "openai", model: body.model, effort: body.reasoning?.effort ?? null, latest });
       res.writeHead(200, { "content-type": "text/event-stream" });
       const id = `resp_${requests.length}`, itemId = `msg_${requests.length}`;
+      // 新しいモデルは、道具を名前空間つきのJavaScript実行（exec）1つにまとめて受け取る。
+      const code = useTool && messages.some(m => m.type === "additional_tools" && m.tools?.some(t => t.name === "functions" && t.tools?.some(n => n.name === "exec")));
       const shell = useTool && body.tools?.find(t => ["exec_command", "shell_command"].includes(t.name))?.name;
-      const item = shell ? { type: "function_call", id: itemId, call_id: `call_${requests.length}`, name: shell, status: "completed",
+      const item = code ? { type: "custom_tool_call", id: itemId, call_id: `call_${requests.length}`, name: "exec", namespace: "functions", status: "completed",
+        input: `const r = await tools.exec_command({ cmd: ${JSON.stringify(TOOL_COMMAND)} }); text(JSON.stringify(r));` } : shell ? { type: "function_call", id: itemId, call_id: `call_${requests.length}`, name: shell, status: "completed",
         arguments: JSON.stringify({ [shell === "exec_command" ? "cmd" : "command"]: TOOL_COMMAND }) } : { type: "message", id: itemId, role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] };
       event("response.created", { response: { id } });
       await pause();
-      if (!shell) {
+      if (!shell && !code) {
         event("response.output_item.added", { output_index: 0, item: { ...item, content: [], status: "in_progress" } });
         event("response.output_text.delta", { item_id: itemId, output_index: 0, content_index: 0, delta: text });
       }
