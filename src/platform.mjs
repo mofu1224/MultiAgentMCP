@@ -22,12 +22,20 @@ export function platformFeatures(platform = process.platform, sandboxConfig = {}
 
 export const FEATURES = platformFeatures();
 
-/** 親向けinstructionsへ付ける、このOSで除去した機能の案内。Windowsでは空。 */
-export function platformNotice(features = FEATURES) {
-  const removed = [];
-  if (!features.brokered) removed.push("brokered（run_brokered_agent・isolation指定）");
-  if (!features.claudeRestricted) removed.push("Claudeのread-only/workspace-write（Claudeはfull-accessのみ）");
-  if (!features.isolatedCode) removed.push("run_isolated_code・sandbox_status");
-  if (!removed.length) return "";
-  return `\n# このOS（${features.platform}）での制限\n- 次の機能は動作しないため除去済み。下記ルール中の該当記述は適用しない: ${removed.join("、")}。\n- 敵対的・非信頼の子を安全に動かす経路はこのOSには無い。信頼できない作業は委譲しない。\n`;
+// 親ホストがinstructionsを渡すときの制約（実物のCLIで確認）。
+// Claude Code 2.1.358: 4096文字を超えた分は切り捨てる。Codex 0.180.0: ツールを遅延読込みする間は、最初の1行だけを見せる。
+// このため最初の1行で何のツール群かを示し、全体を上限内に収める。
+export const MAX_INSTRUCTIONS_CHARS = 4096;
+
+/** 親向けルール（PARENT_GUIDE.md）から、このOSで動かない機能の行（- [機能名] …）を除き、除いたことを短く案内する。 */
+export function parentInstructions(guide, features = FEATURES) {
+  const lines = guide.split(/\r?\n/).flatMap(line => {
+    const [, name, rest] = line.match(/^- \[(\w+)\] (.*)$/) || [];
+    return !name ? [line] : features[name] ? [`- ${rest}`] : [];
+  });
+  const missing = [...(!features.claudeRestricted ? ["Claudeのread-only/workspace-write"] : []),
+    ...(!features.brokered ? ["brokered（非信頼の子の隔離。信頼できない作業は委譲しない）"] : []),
+    ...(!features.isolatedCode ? ["run_isolated_code"] : [])];
+  if (missing.length) lines.splice(1, 0, `このOS（${features.platform}）で使えない機能: ${missing.join("、")}。`);
+  return lines.join("\n").trimEnd();
 }

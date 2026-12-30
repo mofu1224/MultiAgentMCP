@@ -251,7 +251,7 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
       for (const name of ["run_brokered_agent", "run_isolated_code", "sandbox_status"]) assert.ok(!toolNames.includes(name), name);
       assert.equal(toolNames.length, 19);
       assert.ok((await call("run_agent", { ...req, isolation: "brokered", permission: "read-only" })).error, "isolationは入力項目にない");
-      assert.match(client.getInstructions(), /このOS.*除去済み/s);
+      assert.match(client.getInstructions(), /このOS（\w+）で使えない機能: /);
       assert.equal((await call("get_policy")).fixedControl.brokeredIsolation, false);
     }
     const shared = (await call("get_policy")).shared;

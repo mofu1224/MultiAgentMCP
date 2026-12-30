@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import codex, * as codexModule from "../src/providers/codex-cli.mjs";
 import claude, * as claudeModule from "../src/providers/claude-cli.mjs";
-import { platformFeatures, platformNotice } from "../src/platform.mjs";
+import { readFileSync } from "node:fs";
+import { platformFeatures, parentInstructions, MAX_INSTRUCTIONS_CHARS } from "../src/platform.mjs";
 
 const req = { model: "chosen-model", effort: "chosen-effort", permission: "read-only", cwd: "/work" };
 const value = (args, key) => args[args.indexOf(key) + 1];
@@ -58,8 +59,17 @@ test("MXCが無いOSではbrokered・Claude制限権限・既定の隔離実行�
   assert.deepEqual({ ...mac }, { platform: "darwin", mxc: false, brokered: false, claudeRestricted: false, isolatedCode: false });
   assert.equal(platformFeatures("darwin", { backend: "docker" }).isolatedCode, true);
   assert.throws(() => claudeModule.buildClaudeArgs(req, mac), /このOS/);
-  assert.match(platformNotice(mac), /brokered.*Claude.*run_isolated_code/s);
-  assert.equal(platformNotice(platformFeatures("win32")), "");
+  // 親ホストが切り捨てず、最初の1行だけでも何のツール群か分かる形で渡す
+  const guide = readFileSync("PARENT_GUIDE.md", "utf8");
+  for (const features of [mac, platformFeatures("linux", { backend: "docker" }), platformFeatures("win32")]) {
+    const text = parentInstructions(guide, features);
+    assert.ok(text.length < MAX_INSTRUCTIONS_CHARS * 0.9, `${features.platform}: ${text.length}文字`);
+    assert.match(text.split("\n")[0], /^他のAI（Codex・Claude Code.*ツール群。$/);
+    assert.equal(/run_brokered_agent/.test(text), features.brokered);
+    assert.equal(/run_isolated_codeへ渡す/.test(text), features.isolatedCode);
+    assert.equal(/使えない機能/.test(text), !features.brokered);
+    assert.doesNotMatch(text, /^- \[\w+\] /m, "機能名の目印を親へ見せない");
+  }
   const provider = claude("claude");
   assert.deepEqual(provider.capabilities.permissions,
     process.platform === "win32" ? ["full-access", "read-only", "workspace-write"] : ["full-access"]);

@@ -14,7 +14,7 @@ import { Sandbox } from "./sandbox.mjs";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { ROOT } from "./config.mjs";
-import { platformFeatures, platformNotice } from "./platform.mjs";
+import { platformFeatures, parentInstructions } from "./platform.mjs";
 import { agentResult, agentState } from "./agent-response.mjs";
 
 const cfg = loadConfig();
@@ -33,7 +33,7 @@ const features = platformFeatures(process.platform, cfg.sandbox);
 // 版はクローン先のpackage.jsonが正本。
 const VERSION = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
 const server = new McpServer({ name: "multi-agent-mcp", version: VERSION }, {
-  instructions: platformNotice(features) + readFileSync(path.join(ROOT, "PARENT_GUIDE.md"), "utf8"),
+  instructions: parentInstructions(readFileSync(path.join(ROOT, "PARENT_GUIDE.md"), "utf8"), features),
 });
 const reply = (obj) => ({ content: [{ type: "text", text: JSON.stringify(obj, null, 2) }] });
 const fail = (msg) => ({ content: [{ type: "text", text: JSON.stringify({ error: msg }) }], isError: true });
@@ -144,7 +144,7 @@ server.registerTool("run_agents_parallel", {
 }));
 
 server.registerTool("start_agent", {
-  description: "子をバックグラウンド実行しjobId/conversationIdを即返す。通常の委譲に推奨。完了待ちはwait_agents、最終結果はget_agent（途中イベントは明示要求時のみ）。full-accessは会話ごとの子プロセスで継続（mode=native）",
+  description: "子をバックグラウンド実行しjobId/conversationIdを即返す。通常の委譲に推奨。provider/model/effortはlist_modelsの許可済み（allowed=true）から選ぶ。完了待ちはwait_agents、最終結果はget_agent（途中イベントは明示要求時のみ）。full-accessは会話ごとの子プロセスで継続（mode=native）",
   inputSchema: agentRequest,
 }, safe(async args => reply(agents.start(args))));
 
