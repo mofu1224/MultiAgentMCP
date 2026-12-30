@@ -16,6 +16,10 @@ type: changelog
 - Claudeの会話中のEffort変更に対応した（反映を照合し、反映されない版では会話を保ったまま失敗を返す）。
 - `close_conversation` に、保存した会話の記録も消す `delete_saved` を追加した。
 
+### 失敗したときの判断
+
+- 失敗した結果に、種類を表す `errorKind`（`usage_limit`・`rate_limit`・`overloaded`・`network`・`auth`・`model_unavailable`・`context_full`・`refused`・`invalid_output`・`child_lost`）と、分かる場合は再び使える時刻 `retryAt` を付けた。親が文面を読み解かずに、待つ・別の実行先へ移す・圧縮する・利用者に頼む、を選べる。実行先が構造化して報告した値だけから決め、分からなければ付けない。`usage_summary` にも種類ごとの件数を出す。
+
 ### キャッシュと使用量
 
 - **使用量の過大計上を修正した。** Codexのトークン数とClaudeの費用換算は会話全体の累計で報告されるのに、毎ターンそのまま加算していたため、継続した会話ほど `usage_summary` が実際より大きくなっていた。ターンごとの差分で記録する（過去の記録は直らない）。

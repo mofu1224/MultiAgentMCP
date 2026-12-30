@@ -139,6 +139,14 @@ async function check(provider, api) {
     }
     step(`ハーネスのコマンド（一覧${names.length}件）`);
 
+    // 失敗の種類。Claudeは混雑・認証の失敗を数分かけて再試行するため、すぐに返る失敗だけを確かめる。
+    const expected = { FAIL_CONTEXT: "context_full", FAIL_MODEL: "model_unavailable", ...(provider === "codex" && { FAIL_LIMIT: "usage_limit", FAIL_BUSY: "overloaded" }) };
+    const failed = await Promise.all(Object.keys(expected).map(mode => mcp.call("run_agent", { ...base, task: `M30 ${mode}` })));
+    assert.deepEqual(failed.map(r => r.errorKind), Object.values(expected), JSON.stringify(failed));
+    if (provider === "codex") assert.equal(failed[2].retryAt, "2100-01-01T00:00:00.000Z");
+    for (const r of failed) await mcp.call("close_conversation", { conversation_id: r.conversationId });
+    step(`失敗の種類（${Object.values(expected).join("・")}）`);
+
     const records = () => readdirSync(home, { recursive: true }).filter(f => /\.jsonl(\.zst)?$/.test(f) && /sessions|projects/.test(f)).length;
     const plain = records();
     const ephemeral = await run("M20");

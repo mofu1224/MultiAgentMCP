@@ -6,6 +6,7 @@
 import { spawnLongLived, runProcess } from "../proc.mjs";
 import { awaitTurn, lineReader, cancelledBeforeInput } from "./session.mjs";
 import { usageDelta } from "../usage.mjs";
+import { codexFailure } from "../failure.mjs";
 import { readFileSync } from "node:fs";
 
 const CLIENT = { name: "multiagentmcp", title: null,
@@ -105,6 +106,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
   // app-serverの使用量は会話全体の累計。最後に見た累計を覚え、ターンごとの使用量は差分で求める。
   let lastTotal = resume ? usageBaseline : {};
   let checkpoint; // 直近に終わったターンのID（分岐の位置）
+  let limits = null; // 直近に通知されたアカウントの利用枠（差分通知のため、値のある項目だけ重ねる）
   const pending = new Map(), nativeToOurs = new Map();
   const fail = error => {
     for (const { reject } of pending.values()) reject(error);
@@ -131,6 +133,11 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
     const native = params?.turnId ?? params?.turn?.id ?? null;
     if (params?.threadId && threadId && params.threadId !== threadId) return; // 別スレッド（レビュー用の内部会話等）
     if (method === "thread/tokenUsage/updated" && !current) lastTotal = params.tokenUsage?.total ?? lastTotal;
+    if (method === "account/rateLimits/updated") {
+      const update = Object.fromEntries(Object.entries(params?.rateLimits || {}).filter(([, v]) => v !== null));
+      limits = update.limitId && limits?.limitId && update.limitId !== limits.limitId ? update : { ...limits, ...update };
+      return;
+    }
     if (!current) return;
     // 圧縮・シェルの要求は応答でターンIDを返さないため、直後のturn/startedのIDをこのターンのものとして採用する。
     if (method === "turn/started" && native && current.adopt && current.nativeId === null && !nativeToOurs.has(native))
@@ -166,7 +173,10 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
         if (last?.totalTokens) current.context = { usedTokens: last.totalTokens, windowTokens: modelContextWindow ?? null };
         break;
       }
-      case "error": if (!params.willRetry) current.errors.push(params.error?.message || "unknown error"); break;
+      case "error": if (!params.willRetry) {
+        current.errors.push(params.error?.message || "unknown error");
+        current.errorInfo ??= params.error?.codexErrorInfo ?? null;
+      } break;
       case "turn/completed": {
         const turn = params.turn || {};
         checkpoint = native ?? checkpoint;
@@ -179,7 +189,8 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
         } else {
           const error = turn.error?.message || current.errors.join("\n") || `turn status=${turn.status}`;
           emit({ type: "turn_completed", error });
-          current.resolve({ ok: false, error });
+          const failure = codexFailure(turn.error?.codexErrorInfo ?? current.errorInfo, limits);
+          current.resolve({ ok: false, error, ...(failure && { failure }) });
         }
         break;
       }
@@ -253,7 +264,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
     let resolveEnded, rejectEnded;
     const ended = new Promise((resolve, reject) => { resolveEnded = resolve; rejectEnded = reject; });
     ended.catch(() => {}); // turn/start応答前に終了した場合も未処理のrejectionを作らない
-    current = { turnId, nativeId: null, buffer: [], onEvent, lastMessage: "", usage: {}, baseTotal: lastTotal, context: null, errors: [],
+    current = { turnId, nativeId: null, buffer: [], onEvent, lastMessage: "", usage: {}, baseTotal: lastTotal, context: null, errors: [], errorInfo: null,
       shell: null, toolUsage: { shellCalls: 0, successfulShellCalls: 0 }, resolve: resolveEnded, reject: rejectEnded };
     const state = current;
     const identify = nativeId => {

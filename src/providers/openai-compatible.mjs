@@ -1,5 +1,7 @@
 // OpenAI 互換 API（OpenAI API・OpenRouter・Ollama・LM Studio など）の汎用プロバイダー。
 // 設定ファイルで baseUrl と apiKeyEnv を与えるだけで追加できる。ツール実行はなく、テキスト生成のみ。
+import { httpFailure } from "../failure.mjs";
+
 export default function create(id, cfg = {}) {
   const baseUrl = (cfg.baseUrl || "https://api.openai.com/v1").replace(/\/$/, "");
   const key = () => (cfg.apiKeyEnv ? process.env[cfg.apiKeyEnv] : undefined);
@@ -41,7 +43,8 @@ export default function create(id, cfg = {}) {
       const ctrl = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
       const res = await fetch(`${baseUrl}/chat/completions`, { method: "POST", headers: headers(), body: JSON.stringify(body), signal: ctrl });
       const txt = await res.text();
-      if (!res.ok) return { ok: false, error: `HTTP ${res.status}: ${txt.slice(0, 1500)}`, httpStatus: res.status };
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}: ${txt.slice(0, 1500)}`, httpStatus: res.status,
+        failure: httpFailure(res.status, txt, res.headers.get("retry-after")) };
       const j = JSON.parse(txt);
       const text = j.choices?.[0]?.message?.content ?? "";
       let structured;

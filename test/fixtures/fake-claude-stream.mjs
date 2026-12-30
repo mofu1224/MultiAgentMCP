@@ -70,6 +70,13 @@ function next() {
   }
   out({ type: "assistant", message: { content: [{ type: "tool_use", id: "b1", name: "Bash" }], usage: { input_tokens: 10, cache_read_input_tokens: 1000 * memory.length, cache_creation_input_tokens: 1000 } } });
   if (text.includes("HANG") || text.includes("IGNORE")) return;
+  const [, failure] = text.match(/FAIL:(\S+)/) || []; // 実CLIと同じ形（errorの付いた合成メッセージ＋is_errorの結果）で失敗させる
+  if (failure) {
+    const { category, status = null, reason = "api_error", rateLimit } = JSON.parse(failure);
+    if (rateLimit) out({ type: "rate_limit_event", rate_limit_info: rateLimit });
+    out({ type: "assistant", uuid: `at-${memory.length}`, error: category, is_api_error_message: true, message: { model: "<synthetic>", content: [{ type: "text", text: "failed" }] } });
+    return result("success", "failed", true, { api_error_status: status, terminal_reason: reason });
+  }
   const finishTool = () => {
     if (!pending) return;
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "b1", is_error: false }] } });

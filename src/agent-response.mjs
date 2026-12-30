@@ -2,11 +2,12 @@
 export function agentResult(result, { include_details = false } = {}) {
   if (include_details) return { ...result };
   const compact = {};
-  for (const key of ["runId", "jobId", "conversationId", "status", "error", "warnings", "knownModels", "supportedEfforts", "resumed", "resumable"])
+  for (const key of ["runId", "jobId", "conversationId", "status", "error", "errorKind", "retryAt", "warnings", "knownModels", "supportedEfforts", "resumed", "resumable"])
     if (result[key] !== undefined) compact[key] = result[key];
   if (result.structured !== undefined) compact.structured = result.structured;
   if (result.structured === undefined || result.status !== "succeeded")
-    if (result.output !== undefined) compact.output = result.output;
+    // 実行先が失敗の説明を本文としても返す場合、同じ文を二重に渡さない。
+    if (result.output !== undefined && !(result.status !== "succeeded" && result.output === result.error)) compact.output = result.output;
   return compact;
 }
 

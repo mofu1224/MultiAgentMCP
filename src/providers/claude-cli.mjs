@@ -2,6 +2,7 @@
 // モデル名・モデル別EffortはCLIのstream-json初期化応答から取得する。
 import { runProcess, resolveCommand } from "../proc.mjs";
 import { parseClaudeModels } from "./claude-models.mjs";
+import { claudeFailure } from "../failure.mjs";
 import path from "node:path";
 import { ROOT } from "../config.mjs";
 import { claudeInference } from "../inference-only.mjs";
@@ -13,10 +14,13 @@ const WRITE_TOOLS = [...READ_ONLY_TOOLS, "Edit", "Write", "MultiEdit", "Notebook
 
 export function parseClaudeExecution(stdout) {
   let result = null;
+  const failure = {};
   const pending = new Set(), completed = new Set(), toolUsage = { shellCalls: 0, successfulShellCalls: 0 };
   for (const line of stdout.split(/\r?\n/)) {
     let ev; try { ev = JSON.parse(line); } catch { continue; }
     if (ev.type === "result") result = ev;
+    if (ev.type === "assistant" && !ev.parent_tool_use_id) failure.category = ev.error;
+    if (ev.type === "rate_limit_event") failure.rateLimit = ev.rate_limit_info;
     for (const block of ev.message?.content || []) {
       if (block.type === "tool_use" && ["Bash", "PowerShell", "mcp__mamcp_shell__run_command"].includes(block.name))
         pending.add(block.id);
@@ -27,7 +31,7 @@ export function parseClaudeExecution(stdout) {
     }
   }
   toolUsage.shellCalls = pending.size;
-  return { result, toolUsage };
+  return { result, toolUsage, ...(result?.is_error && { failure: claudeFailure({ ...failure, status: result.api_error_status, terminalReason: result.terminal_reason }) }) };
 }
 
 export function buildClaudeArgs({ model, effort, permission, jsonSchema, cwd }, features = FEATURES) {
@@ -92,7 +96,7 @@ export default function create(id, cfg = {}) {
     async run({ model, effort, prompt, cwd, permission, timeoutMs, jsonSchema, env, signal, onProgress }) {
       const args = buildClaudeArgs({ model, effort, permission, jsonSchema, cwd });
       const r = await runProcess({ command, args, stdin: prompt, cwd, env, timeoutMs, signal, onProgress });
-      const { result: j, toolUsage } = parseClaudeExecution(r.stdout);
+      const { result: j, toolUsage, failure } = parseClaudeExecution(r.stdout);
       const modelUsage = j?.modelUsage || {};
       return {
         ok: r.code === 0 && !r.timedOut && j && !j.is_error,
@@ -103,6 +107,7 @@ export default function create(id, cfg = {}) {
         modelUsed: Object.keys(modelUsage)[0] || model || null,
         modelsObserved: Object.keys(modelUsage),
         error: j?.is_error ? j.result || j.subtype : r.code !== 0 ? r.stderr.slice(-2000) : undefined,
+        ...(failure && { failure }),
         proc: r,
       };
     },
