@@ -11,18 +11,40 @@ import { FEATURES } from "../platform.mjs";
 const SANDBOX = { "read-only": "read-only", "workspace-write": "workspace-write" };
 
 export function parseCodexExecution(stdout) {
-  const usage = {}, errors = [], toolUsage = { shellCalls: 0, successfulShellCalls: 0 };
+  const usage = {}, errors = [], changed = new Set(), toolUsage = { shellCalls: 0, successfulShellCalls: 0 };
   for (const line of stdout.split(/\r?\n/)) {
     let ev; try { ev = JSON.parse(line); } catch { continue; }
     if (ev.type === "turn.completed" && ev.usage)
       for (const [k, v] of Object.entries(ev.usage)) if (typeof v === "number") usage[k] = (usage[k] || 0) + v;
-    if (ev.type === "error" || ev.type === "turn.failed") errors.push(ev.message || ev.error?.message || JSON.stringify(ev));
+    if (ev.type === "error" || ev.type === "turn.failed") {
+      // 同じ失敗がerrorとturn.failedの両方で届く。
+      const message = ev.message || ev.error?.message || JSON.stringify(ev);
+      if (!errors.includes(message)) errors.push(message);
+    }
+    if (ev.type === "item.completed" && ev.item?.type === "file_change" && ev.item.status !== "failed")
+      for (const c of ev.item.changes || []) if (c?.path) changed.add(c.path);
     if (ev.type === "item.completed" && ev.item?.type === "command_execution") {
       toolUsage.shellCalls++;
       if (ev.item.exit_code === 0) toolUsage.successfulShellCalls++;
     }
   }
-  return { usage, errors, toolUsage };
+  return { usage, errors, toolUsage, changedFiles: [...changed] };
+}
+
+/** codex exec --json の1行 → 作業中の様子（child-control/activity.mjs）。関係の無い行はnull。 */
+export function codexExecActivity(line) {
+  let ev; try { ev = JSON.parse(line); } catch { return null; }
+  const { item } = ev;
+  if (ev.type === "item.completed") return { done: item?.id, ...(item?.type === "agent_message" && { message: item.text }) };
+  if (ev.type !== "item.started") return null;
+  switch (item?.type) {
+    // コマンドはシェルの起動引数つきで届くため、中身だけを見せる。
+    case "command_execution": return { tool: { id: item.id, name: "shell", detail: String(item.command).replace(/^\S*(?:bash|zsh|sh) -lc '([\s\S]*)'$/, "$1") } };
+    case "file_change": return { tool: { id: item.id, name: "edit", detail: (item.changes || []).map(c => c?.path).join(", ") } };
+    case "mcp_tool_call": return { tool: { id: item.id, name: `${item.server}.${item.tool}` } };
+    case "web_search": return { tool: { id: item.id, name: "web_search", detail: item.query } };
+    default: return {};
+  }
 }
 
 export function buildCodexArgs({ model, effort, cwd, permission }, out, schemaFile) {
@@ -87,8 +109,9 @@ export default function create(id, cfg = {}) {
           writeFileSync(sf, JSON.stringify(jsonSchema));
         }
         const args = buildCodexArgs({ model, effort, cwd, permission }, out, sf);
-        const r = await runProcess({ command, args, stdin: prompt, cwd, env, timeoutMs, signal, onProgress });
-        const { usage, errors, toolUsage } = parseCodexExecution(r.stdout);
+        const r = await runProcess({ command, args, stdin: prompt, cwd, env, timeoutMs, signal, onProgress,
+          onLine: line => { const activity = codexExecActivity(line); if (activity) onProgress?.({ stage: "activity", ...activity }); } });
+        const { usage, errors, toolUsage, changedFiles } = parseCodexExecution(r.stdout);
         let text = "";
         try { text = readFileSync(out, "utf8"); } catch { /* 出力なし */ }
         return {
@@ -96,6 +119,7 @@ export default function create(id, cfg = {}) {
           text,
           usage,
           toolUsage,
+          changedFiles,
           modelUsed: model || null,
           error: errors.join("\n") || (r.code !== 0 ? r.stderr.slice(-2000) : undefined),
           proc: r,

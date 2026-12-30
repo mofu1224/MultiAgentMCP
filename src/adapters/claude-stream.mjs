@@ -46,6 +46,8 @@ export function claudeToolDetail(input) {
   return "";
 }
 
+const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
+
 /** 使用量のうち加算できる数値だけを足す（途中指示で複数の結果に分かれたターンの合算用）。 */
 function addUsage(a, b) {
   const out = { ...a };
@@ -155,6 +157,9 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
     const blocks = Array.isArray(ev.message?.content) ? ev.message.content : [];
     for (const block of blocks) {
       if (block.type === "tool_use" && ["Bash", "PowerShell"].includes(block.name)) current.shell.add(block.id);
+      const target = block.type === "tool_use" && EDIT_TOOLS.has(block.name) && (block.input?.file_path || block.input?.notebook_path);
+      if (target) current.edits.set(block.id, target);
+      if (block.type === "tool_result" && current.edits.has(block.tool_use_id) && !block.is_error) current.changed.add(current.edits.get(block.tool_use_id));
       // 子がさらに内部のサブエージェントへ任せた作業は、任せた道具（Task等）の実行中として見える。
       if (block.type === "tool_use") emit({ type: "activity", ...(!ev.parent_tool_use_id && { tool: { id: block.id, name: block.name, detail: claudeToolDetail(block.input) } }) });
       if (block.type === "tool_result") emit({ type: "activity", ...(!ev.parent_tool_use_id && { done: block.tool_use_id }) });
@@ -260,7 +265,7 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
     const ended = new Promise((resolve, reject) => { resolveEnded = resolve; rejectEnded = reject; });
     // 毎ターンのinit応答で実効モデル・権限を照合する（切替後も要求どおりかを確認）。
     current = { turnId, uuid: randomUUID(), model: activeModel, onEvent, isCommand, acked: false, running: false, steers: new Set(), held: null,
-      verified: false, interrupted: false, mismatch: null, compacted: null, compactError: null, errorCategory: null, usedTokens: 0, shell: new Set(),
+      verified: false, interrupted: false, mismatch: null, compacted: null, compactError: null, errorCategory: null, usedTokens: 0, shell: new Set(), edits: new Map(), changed: new Set(),
       toolUsage: { shellCalls: 0, successfulShellCalls: 0 }, resolve: resolveEnded, reject: rejectEnded };
     const state = current;
     // 結果と同じ読取りに自発的な続きのターンの出力が含まれることがある。確定した時点で、以後の出力をこのターンのものとして扱わない。
@@ -279,7 +284,7 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
           notifyControl({ subtype: "interrupt" });
         },
         kill: close });
-      return { ...result, toolUsage: state.toolUsage, effective: session.effective, ...(state.compactError && { compactError: state.compactError }),
+      return { ...result, toolUsage: state.toolUsage, changedFiles: [...state.changed], effective: session.effective, ...(state.compactError && { compactError: state.compactError }),
         ...(state.compacted && { compacted: state.compacted }) };
     } finally {
       if (current === state) current = null;

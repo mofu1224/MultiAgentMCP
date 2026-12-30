@@ -143,6 +143,8 @@ function startTurn(id, params) {
     memory.push(...active.steers);
     if (text.includes("DIE_AFTER")) setTimeout(() => process.exit(3), 20); // 応答後、待機中に異常終了する
     out({ method: "item/completed", params: { threadId: thread.id, turnId, item: { type: "commandExecution", exitCode: 0 } } });
+    if (text.includes("EDIT")) for (const [name, status] of [["src/a.js", "completed"], ["denied.js", "failed"]])
+      out({ method: "item/completed", params: { threadId: thread.id, turnId, item: { type: "fileChange", id: name, status, changes: [{ path: path.join(process.cwd(), name), kind: { type: "update", move_path: null }, diff: "" }] } } });
     out({ method: "item/completed", params: { threadId: thread.id, turnId, item: { type: "agentMessage", id: "a", text:
       JSON.stringify({ turn: turns, model: params.model, effort: params.effort ?? null, inputItems: params.input.length, memory, schema: !!params.outputSchema, pid: process.pid }) } } });
     usage(turnId);

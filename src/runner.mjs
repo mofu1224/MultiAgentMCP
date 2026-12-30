@@ -275,6 +275,11 @@ export class Runner {
         ...(structured !== undefined && { structured }), usage: res.usage || {},
         ...(normalizeUsage(res.usage) && { tokens: describeTokens(normalizeUsage(res.usage)) }),
         ...(res.context && { context: res.context }),
+        // 子が編集用の道具で変えたファイル。シェルのコマンドによる変更は含まれない。
+        ...(res.changedFiles?.length && { changedFiles: res.changedFiles.slice(0, 100).map(f => {
+          const relative = v.cwd ? path.relative(v.cwd, path.resolve(v.cwd, f)) : f;
+          return relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? relative.split(path.sep).join("/") : f;
+        }), ...(res.changedFiles.length > 100 && { changedFilesTotal: res.changedFiles.length }) }),
         ...(res.backgroundTasks?.length && { backgroundTasks: res.backgroundTasks }),
         toolUsage: res.toolUsage || {},
         ...(res.isolationEvidence && { isolationEvidence: res.isolationEvidence }),

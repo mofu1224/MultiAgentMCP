@@ -77,6 +77,7 @@ export class ChildControl {
   }
   #progress(agent, job, progress) {
     if (job.result) return;
+    if (progress.stage === "activity") return job.activity.apply(progress);
     if (progress.stage === "waiting" && job.status === "accepted") job.status = "queued";
     if (progress.stage === "running" && ["accepted", "queued"].includes(job.status)) job.status = "running";
     if (progress.stage === "running") job.activity.start(); else job.activity.touch();

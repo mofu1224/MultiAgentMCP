@@ -90,6 +90,10 @@ function next() {
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "b1", is_error: false }] } });
     // ツールの合間に届いていた途中指示は、同じターンの続きへ取り込まれる
     if (text.includes("TOOL")) for (const steer of queue.splice(0)) { replay(steer.uuid, steer.text); lifecycle(steer.uuid, "started"); memory.push(steer.text); }
+    if (text.includes("EDIT")) for (const [name, failed] of [["src/a.js", false], ["denied.js", true]]) {
+      out({ type: "assistant", message: { content: [{ type: "tool_use", id: name, name: "Edit", input: { file_path: path.join(process.cwd(), name) } }] } });
+      out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: name, is_error: failed }] } });
+    }
     // 背景の作業（終わると自発的なターンが始まる）。NOWは、依頼の結果と同じ読取りに続きまで届く場合。
     if (text.includes("BACKGROUND")) out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_type: "local_bash", description: "試験を背景で実行" }, { task_type: "monitor", description: "監視", ambient: true }] });
     respond(text);

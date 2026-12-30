@@ -182,6 +182,8 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
           if (params.item.source === "userShell")
             current.shell = { output: params.item.aggregatedOutput ?? "", exitCode: params.item.exitCode ?? null };
         }
+        if (params.item?.type === "fileChange" && params.item.status === "completed")
+          for (const c of params.item.changes || []) if (c?.path) current.changed.add(c.kind?.move_path || c.path);
         if (params.item?.type === "exitedReviewMode" && params.item.review) current.lastMessage = params.item.review;
         emit({ type: "activity", done: params.item?.id, ...(params.item?.type === "agentMessage" && { message: params.item.text }) });
         emit({ type: "item_completed", itemType: params.item?.type });
@@ -291,7 +293,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
     let resolveEnded, rejectEnded;
     const ended = new Promise((resolve, reject) => { resolveEnded = resolve; rejectEnded = reject; });
     ended.catch(() => {}); // turn/start応答前に終了した場合も未処理のrejectionを作らない
-    current = { turnId, nativeId: null, buffer: [], onEvent, lastMessage: "", usage: {}, baseTotal: lastTotal, context: null, errors: [], errorInfo: null, retries: 0,
+    current = { turnId, nativeId: null, buffer: [], onEvent, lastMessage: "", usage: {}, baseTotal: lastTotal, context: null, errors: [], errorInfo: null, retries: 0, changed: new Set(),
       shell: null, toolUsage: { shellCalls: 0, successfulShellCalls: 0 }, resolve: resolveEnded, reject: rejectEnded };
     const state = current;
     const identify = nativeId => {
@@ -327,7 +329,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
           if (state.nativeId) await request("turn/interrupt", { threadId, turnId: state.nativeId });
         },
         kill: close });
-      const out = { ...result, text: state.lastMessage, usage: state.usage, toolUsage: state.toolUsage,
+      const out = { ...result, text: state.lastMessage, usage: state.usage, toolUsage: state.toolUsage, changedFiles: [...state.changed],
         ...(state.context && { context: state.context }),
         modelUsed: turnModel, effective: { ...opened, model: turnModel, effort: turnEffort ?? opened.effort,
           continuation: "native-process", turnOverride: "turn/start引数で指定（応答による確認なし）" } };

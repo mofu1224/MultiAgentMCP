@@ -11,6 +11,8 @@ writeFileSync(process.env.MAMCP_ALLOWLIST, JSON.stringify({ providers: Object.fr
 const { Activity } = await import("../src/child-control/activity.mjs");
 const { codexTool, openCodexSession } = await import("../src/adapters/codex-app-server.mjs");
 const { openClaudeSession } = await import("../src/adapters/claude-stream.mjs");
+const { codexExecActivity, parseCodexExecution } = await import("../src/providers/codex-cli.mjs");
+const { runProcess } = await import("../src/proc.mjs");
 const { Runner } = await import("../src/runner.mjs");
 const { RunLog } = await import("../src/runlog.mjs");
 const { loadConfig } = await import("../src/config.mjs");
@@ -69,6 +71,31 @@ async function until(fn) {
   for (let i = 0; i < 400; i++) { const v = fn(); if (v) return v; await new Promise(r => setTimeout(r, 20)); }
   assert.fail("期限内に条件を満たしません");
 }
+
+for (const id of ["codex", "claude"]) test(`${id}: 編集用の道具で変えたファイルを、失敗した編集を除いて結果に出す`, async () => {
+  const control = manager();
+  const run = async task => control.wait(control.start({ provider: id, model: "m1", effort: "low", cwd: dir, task }).jobId);
+  assert.deepEqual((await run("EDIT")).changedFiles, ["src/a.js"]);
+  assert.equal((await run("何も変えない")).changedFiles, undefined);
+});
+
+test("codex exec（制限権限）: 1行ごとの出力から作業中の様子・変更したファイルを読み、同じ失敗を重ねない", async () => {
+  const lines = [{ type: "turn.started" }, { type: "item.started", item: { id: "1", type: "command_execution", command: "/bin/bash -lc 'npm test'" } },
+    { type: "item.completed", item: { id: "1", type: "command_execution", exit_code: 0 } }, { type: "item.completed", item: { id: "2", type: "agent_message", text: "調べた" } },
+    { type: "item.completed", item: { id: "3", type: "file_change", status: "completed", changes: [{ path: "a.js" }] } },
+    { type: "error", message: "limit" }, { type: "turn.failed", error: { message: "limit" } }];
+  assert.deepEqual(codexExecActivity(JSON.stringify(lines[0])), null);
+  assert.deepEqual(codexExecActivity(JSON.stringify(lines[1])), { tool: { id: "1", name: "shell", detail: "npm test" } });
+  assert.deepEqual(codexExecActivity(JSON.stringify(lines[3])), { done: "2", message: "調べた" });
+  assert.equal(codexExecActivity("not json"), null);
+  const parsed = parseCodexExecution(lines.map(l => JSON.stringify(l)).join("\n"));
+  assert.deepEqual([parsed.errors, parsed.changedFiles, parsed.toolUsage.shellCalls], [["limit"], ["a.js"], 1]);
+  // 届いた時点で1行ずつ渡し、途中で分かれた行はつなぎ、処理の失敗で実行を止めない
+  const seen = [];
+  const r = await runProcess({ command: process.execPath, args: ["-e", `process.stdout.write("one\\ntw"); setTimeout(() => process.stdout.write("o\\nthree\\n"), 50)`],
+    onLine: line => { seen.push(line); if (line === "one") throw new Error("x"); } });
+  assert.deepEqual([r.code, seen], [0, ["one", "two", "three"]]);
+});
 
 for (const id of ["codex", "claude"]) test(`${id}: 実行中のコマンド・途中の本文・再試行の理由が見え、待機の期限切れでも返る`, async () => {
   const control = manager();
