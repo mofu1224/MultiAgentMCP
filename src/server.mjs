@@ -62,6 +62,10 @@ const progress = extra => {
   if (extra && typeof extra === "object") notifiers.set(extra, notifier);
   return notifier;
 };
+// Codexは1回のツール呼出しを既定で300秒で打ち切り、理由は利用者の取消と区別できない（0.180.0で確認）。
+// 打ち切られると子の作業や待った結果を失うため、Codexが親のときは、その前に実行中のまま応答を返す。
+const CODEX_CALL_LIMIT_MS = 285000;
+const hostLimitMs = () => /codex/i.test(server.server.getClientVersion()?.name || "") ? CODEX_CALL_LIMIT_MS : Infinity;
 const safe = (fn) => async (args, extra) => {
   let response;
   try { response = await fn(args, extra); } catch (e) { response = fail(e.message); }
@@ -122,14 +126,14 @@ server.registerTool("run_agent", {
   description: `子を1件実行し完了を待つ。permission省略はfull-access（信頼する子向け・OSユーザー権限の範囲）。制限はread-only/workspace-write（実行先が対応する場合）${features.brokered ? "、敵対的な子にはrun_brokered_agent" : "。このOSにbrokeredは無い"}。指定モデル・Effort・権限を検証する`,
   inputSchema: agentRequest,
 }, safe(async (args, extra) => reply(agentResult(await agents.run(args, {
-  signal: extra?.signal, ...(args.notify_progress && { onProgress: progress(extra) }),
+  signal: extra?.signal, detachAfterMs: hostLimitMs(), ...(args.notify_progress && { onProgress: progress(extra) }),
 }), args))));
 
 if (features.brokered) server.registerTool("run_brokered_agent", {
   description: "敵対的な子向け。認証をホスト推論ブローカーに保持し、全操作を認証/通信なしMXCで実行する。permission（read-only/workspace-write）は必須でfull-accessは不可。毎推論に許可・共有予算を適用し、通常CLI実行へ切替しない",
   inputSchema: brokeredRequest.extend(conversationField),
 }, safe(async (args, extra) => reply(agentResult(await agents.run({ ...args, isolation: "brokered" }, {
-  signal: extra?.signal, ...(args.notify_progress && { onProgress: progress(extra) }),
+  signal: extra?.signal, detachAfterMs: hostLimitMs(), ...(args.notify_progress && { onProgress: progress(extra) }),
 }), args))));
 
 server.registerTool("run_agents_parallel", {
@@ -139,7 +143,7 @@ server.registerTool("run_agents_parallel", {
   const onProgress = progress(extra);
   // 1件の受付失敗で他の実行結果を失わないよう、全件の結果またはエラーを順に返す。
   const settled = await Promise.allSettled(runs.map(async r => agentResult(
-    await agents.run(r, { signal: extra?.signal, ...(r.notify_progress && { onProgress }) }), r,
+    await agents.run(r, { signal: extra?.signal, detachAfterMs: hostLimitMs(), ...(r.notify_progress && { onProgress }) }), r,
   )));
   return reply({ results: settled.map(s => s.status === "fulfilled" ? s.value : { status: "rejected", error: s.reason?.message || String(s.reason) }) });
 }));
@@ -177,7 +181,7 @@ server.registerTool("run_agent_command", {
 }, safe(async ({ background, ...input }, extra) => {
   const { req, command } = agents.commandRequest(input);
   if (background) return reply(agents.start(req, { command }));
-  return reply(agentResult(await agents.run(req, { command, signal: extra?.signal, ...(input.notify_progress && { onProgress: progress(extra) }) }), input));
+  return reply(agentResult(await agents.run(req, { command, signal: extra?.signal, detachAfterMs: hostLimitMs(), ...(input.notify_progress && { onProgress: progress(extra) }) }), input));
 }));
 
 server.registerTool("wait_agents", {
@@ -189,7 +193,7 @@ server.registerTool("wait_agents", {
     include_results: z.boolean().optional().describe("終わったジョブの最終結果もresultsで返す（get_agentの呼出しを省ける）。既定false"),
   },
 }, safe(async ({ include_results, ...args }, extra) => {
-  const waited = await agents.waitAny(args, { signal: extra?.signal });
+  const waited = await agents.waitAny(args, { signal: extra?.signal, hostLimitMs: hostLimitMs() });
   // 終了通知は1回だけ届くため、結果も同じ待機で1回だけ返す（繰り返し待っても、受け取り済みの本文を重ねて返さない）。
   const results = include_results && waited.completed.filter(({ jobId }) => agents.jobs.has(jobId)).map(({ jobId }) => agentResult(agents.get(jobId).result));
   return reply({ ...waited, ...(results && { results }) });

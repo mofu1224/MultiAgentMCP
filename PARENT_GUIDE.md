@@ -14,7 +14,7 @@
 - [isolatedCode] 非信頼JavaScriptはrun_isolated_codeへ渡す。未準備なら拒否に従い、ホスト実行や弱い方式へ切り替えない。
 
 ## 実行と待機
-- 通常はstart_agentで始め、別作業をするかwait_agents（job_ids指定）で待つ。include_results:trueなら結果も同時に受け取れる。手分けした子をまとめて待つならwait_for:all。短い処理はrun_agentでもよい（ホスト側の応答待ちの期限切れで失敗しても子は続いているため、同じ依頼を送らずwait_agentsで受け取る）。結果は古い順に破棄されるため、完了後すぐ受け取る。
+- 通常はstart_agentで始め、別作業をするかwait_agents（job_ids指定）で待つ。include_results:trueなら結果も同時に受け取れる。手分けした子をまとめて待つならwait_for:all。短い処理はrun_agentでもよい（statusがrunningで返る・ホストの期限切れで失敗する場合も子は続いているため、同じ依頼を送らずwait_agentsで受け取る）。結果は古い順に破棄されるため、完了後すぐ受け取る。
 - 待機が期限切れなら、jobs[].activity（使っている道具・途中の本文・最後に動いてからの秒数）で続けて待つかを決める。進捗だけの反復取得はしない。長い生成中は通知が来ないため、quietSecondsが長いだけで取り消さない。retryingの理由がusage_limitやauthなら、待たずに取り消して別の実行先を使うか利用者へ報告する。
 - 1回の実行は既定で15分で打ち切られる。長い作業はtimeout_msを延ばす（最大1時間）か、区切って同じ会話で続ける。
 - 方針を直すときは、取り消さずsteer_agentで指示を足す。

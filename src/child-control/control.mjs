@@ -624,10 +624,11 @@ export class ChildControl {
 
   // ---- 待機（原典 multi_agents_v2/wait.rs: min/max補正・受信箱の変化かtimeoutで戻る） ----
   /** wait_for: "any"=どれか1件の終了で戻る（既定）、"all"=対象が全て終わるまで待つ。 */
-  async waitAny({ job_ids, timeout_ms, wait_for = "any" } = {}, { signal } = {}) {
+  async waitAny({ job_ids, timeout_ms, wait_for = "any" } = {}, { signal, hostLimitMs = Infinity } = {}) {
     const { minMs, defaultMs, maxMs } = this.waitTimeouts;
     if (timeout_ms !== undefined && timeout_ms > maxMs) throw new Error(`timeout_msは${maxMs}以下で指定してください`);
-    const timeout = timeout_ms === undefined ? defaultMs : Math.max(timeout_ms, minMs);
+    // ホストが応答を打ち切る前に戻る（打ち切られると、待った結果が親に届かない）。
+    const timeout = Math.min(hostLimitMs, timeout_ms === undefined ? defaultMs : Math.max(timeout_ms, minMs));
     const ids = job_ids?.length ? job_ids : null;
     ids?.forEach(id => this.require(id));
     const accept = notice => !ids || ids.includes(notice.jobId);
@@ -729,8 +730,9 @@ export class ChildControl {
   /**
    * 同期実行。呼出しの取消は子の取消として扱う。ただし、親のホストが応答待ちの期限切れで打ち切った場合は、
    * 途中まで進んだ作業を捨てず、バックグラウンドのジョブとして続ける（結果はwait_agents・get_agentで受け取れる）。
+   * detachAfterMs: ホストの期限が分かっている場合に、打ち切られる前にこちらから背景へ移してjobIdを返す。
    */
-  async run(req, { signal, onProgress, command } = {}) {
+  async run(req, { signal, onProgress, command, detachAfterMs = Infinity } = {}) {
     const job = this.start(req, { onProgress, notify: false, command });
     const abort = () => {
       if (/time(d)?[\s_-]*out/i.test(String(signal.reason?.message ?? signal.reason))) this.#detach(job.jobId);
@@ -738,8 +740,18 @@ export class ChildControl {
     };
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
-    try { return await this.wait(job.jobId); }
-    finally { signal?.removeEventListener("abort", abort); }
+    let timer;
+    const handedOver = new Promise(resolve => {
+      if (detachAfterMs !== Infinity) timer = setTimeout(() => {
+        if (this.jobs.get(job.jobId)?.result) return;
+        this.#detach(job.jobId);
+        const { status, activity } = this.get(job.jobId);
+        resolve({ jobId: job.jobId, conversationId: job.conversationId, status, activity,
+          message: "まだ実行中です。ホストの応答待ちの期限を超えるため背景へ移しました。同じ依頼を送らず、wait_agentsで待ってください" });
+      }, detachAfterMs);
+    });
+    try { return await Promise.race([this.wait(job.jobId), handedOver]); }
+    finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
   }
 
   #detach(jobId) {

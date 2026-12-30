@@ -456,6 +456,19 @@ test("同期実行(run): 利用者の取消は子を止め、ホストの期限�
   }
 });
 
+test("同期実行(run)・待機: ホストの期限が分かっていれば、打ち切られる前に実行中のまま返す", async () => {
+  const { control, cwd } = setupControl();
+  const handed = await control.run(base(cwd, { task: "BLOCK" }), { detachAfterMs: 100 });
+  assert.equal(handed.status, "running");
+  assert.match(handed.message, /wait_agents/);
+  const started = Date.now(), waiting = await control.waitAny({ job_ids: [handed.jobId], timeout_ms: 5000 }, { hostLimitMs: 50 });
+  assert.equal(waiting.timedOut, true);
+  assert.ok(Date.now() - started < 2000);
+  control.cancel(handed.jobId);
+  assert.deepEqual((await control.waitAny({ timeout_ms: 1000 })).completed.map(n => n.jobId), [handed.jobId]);
+  assert.equal((await control.run(base(cwd), { detachAfterMs: 5000 })).status, "succeeded", "期限内に終われば結果をそのまま返す");
+});
+
 test("自動解放は停止確認まで常駐枠を保持し、新しい子を先に起動しない", async () => {
   const { control, log, cwd } = setupControl({ maxLiveSessions: 1 });
   const first = control.start(base(cwd));
