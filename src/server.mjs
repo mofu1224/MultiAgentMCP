@@ -170,12 +170,19 @@ server.registerTool("run_agent_command", {
 }));
 
 server.registerTool("wait_agents", {
-  description: "指定ジョブ（省略時は任意のジョブ）が終了するまで待つ。timeout_msは最小値未満を最小値へ補正し、最大値超過は拒否する。期限到達時はtimedOut=trueと、実行中のジョブが今していること（jobs[].activity）を返す。job_ids省略時に実行中のバックグラウンドジョブも未読通知も無ければ待たずにidle=trueで戻る。終了通知（jobId/状態のみ）を返す",
+  description: "指定ジョブ（省略時は任意のジョブ）が終了するまで待つ。timeout_msは最小値未満を最小値へ補正し、最大値超過は拒否する。期限到達時はtimedOut=trueと、実行中のジョブが今していること（jobs[].activity）を返す。job_ids省略時に実行中のバックグラウンドジョブも未読通知も無ければ待たずにidle=trueで戻る。終了通知（jobId/状態のみ）を返す。まとめて待つ場合はwait_for:all、結果も一度に受け取る場合はinclude_results:true",
   inputSchema: {
     job_ids: z.array(z.string().uuid()).max(20).optional(),
     timeout_ms: z.number().int().positive().optional(),
+    wait_for: z.enum(["any", "all"]).optional().describe("any=どれか1件が終わったら戻る（既定）。all=対象が全て終わるまで待つ"),
+    include_results: z.boolean().optional().describe("終わったジョブの最終結果もresultsで返す（get_agentの呼出しを省ける）。既定false"),
   },
-}, safe(async (args, extra) => reply(await agents.waitAny(args, { signal: extra?.signal }))));
+}, safe(async ({ include_results, ...args }, extra) => {
+  const waited = await agents.waitAny(args, { signal: extra?.signal });
+  // 終了通知は1回だけ届くため、結果も同じ待機で1回だけ返す（繰り返し待っても、受け取り済みの本文を重ねて返さない）。
+  const results = include_results && waited.completed.filter(({ jobId }) => agents.jobs.has(jobId)).map(({ jobId }) => agentResult(agents.get(jobId).result));
+  return reply({ ...waited, ...(results && { results }) });
+}));
 
 server.registerTool("get_agent", {
   description: "開始した子の状態と最終結果を取得する。実行中は今していること（activity: 使っている道具・途中の本文・最後に動いてからの秒数・APIの再試行）も返す。途中イベントはinclude_events、使用量等はinclude_detailsを明示した場合だけ返す。本文は開始したサーバーのメモリに保持",

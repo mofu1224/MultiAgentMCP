@@ -573,7 +573,8 @@ export class ChildControl {
   }
 
   // ---- 待機（原典 multi_agents_v2/wait.rs: min/max補正・受信箱の変化かtimeoutで戻る） ----
-  async waitAny({ job_ids, timeout_ms } = {}, { signal } = {}) {
+  /** wait_for: "any"=どれか1件の終了で戻る（既定）、"all"=対象が全て終わるまで待つ。 */
+  async waitAny({ job_ids, timeout_ms, wait_for = "any" } = {}, { signal } = {}) {
     const { minMs, defaultMs, maxMs } = this.waitTimeouts;
     if (timeout_ms !== undefined && timeout_ms > maxMs) throw new Error(`timeout_msは${maxMs}以下で指定してください`);
     const timeout = timeout_ms === undefined ? defaultMs : Math.max(timeout_ms, minMs);
@@ -581,10 +582,11 @@ export class ChildControl {
     ids?.forEach(id => this.require(id));
     const accept = notice => !ids || ids.includes(notice.jobId);
     // 指定ジョブが会話の破棄等で消えた場合も終了扱いにし、期限まで待たない。
-    const ready = () => ids ? ids.some(id => { const job = this.jobs.get(id); return !job || job.result; })
-      : this.mailboxes.hasMail(ROOT, accept);
+    const ended = id => { const job = this.jobs.get(id); return !job || !!job.result; };
     // 指定なしの待機で、終了通知を積むジョブが1件も動いていなければ待っても何も届かない。
     const nothingPending = () => !ids && ![...this.jobs.values()].some(job => !job.result && job.notify);
+    const ready = () => wait_for === "all" ? (ids ? ids.every(ended) : nothingPending() && this.mailboxes.hasMail(ROOT, accept))
+      : ids ? ids.some(ended) : this.mailboxes.hasMail(ROOT, accept);
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeout);
     const combined = signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal;
@@ -596,7 +598,8 @@ export class ChildControl {
       }
     } finally { clearTimeout(timer); }
     const done = ready();
-    const notices = this.mailboxes.take(ROOT, accept);
+    // 呼出し側が待機をやめた場合、応答は届かない。通知を取り出さず、次の待機で受け取れるよう残す。
+    const notices = signal?.aborted ? [] : this.mailboxes.take(ROOT, accept);
     let message = done ? "待機が完了しました" : idle ? "実行中のバックグラウンドジョブと未読の終了通知がないため、待たずに戻りました" : "待機がタイムアウトしました";
     if (timeout_ms !== undefined && timeout_ms < timeout) message += `（要求timeout ${timeout_ms}msを最小値${timeout}msへ補正）`;
     return { timedOut: !done, ...(idle && !done && { idle: true }), message, completed: notices,

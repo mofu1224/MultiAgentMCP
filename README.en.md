@@ -89,7 +89,7 @@ Use the actual installation path. Registration must be refreshed if the installa
 1. Call `list_providers`, `get_policy`, and `list_models`.
 2. Select a returned, approved model and an `allowedEfforts` value. Effort is required when the model supports it.
 3. Call `start_agent` with `provider`, `model`, `effort`, `cwd`, and `task`; specify restricted permissions when appropriate.
-4. Wait using `wait_agents` with `job_ids`, then retrieve the final result with `get_agent`.
+4. Wait using `wait_agents` with `job_ids`, then retrieve the final result with `get_agent`. Use `wait_for: "all"` and `include_results: true` to collect several children in one call. On timeout, `jobs[].activity` shows what each child is doing.
 5. Verify artifacts and tests, then call `close_conversation`.
 
 Native full-access conversations use one persistent CLI process per conversation and send only new input on continuation. Restricted and brokered conversations explicitly replay in-memory history. Idle processes may be evicted. Conversations survive a child crash, an eviction, or a server restart only when started with `persist: true` (see below).
@@ -107,7 +107,7 @@ Native full-access conversations use one persistent CLI process per conversation
 | `sandbox_status`, `run_isolated_code` | Platform-dependent isolated JavaScript |
 | `get_run`, `usage_summary` | Local execution metadata |
 
-Results omit progress and execution details by default. Use `include_events: true` on `get_agent` for diagnostics, and `include_details: true` for execution metadata. Parallel calls return a result or error per input, preserving other results when one submission fails.
+Results omit progress and execution details by default. Use `include_events: true` on `get_agent` for diagnostics, and `include_details: true` for execution metadata. Failed results carry `errorKind` (for example `usage_limit`, `auth`, `context_full`) and, when known, `retryAt`. Parallel calls return a result or error per input, preserving other results when one submission fails.
 
 ### Saved conversations, steering, commands, and cache
 

@@ -20,6 +20,8 @@ type: changelog
 
 - 実行中の子が今していること（使っている道具とその対象、途中の本文、計画の進み、最後に動いてからの秒数、APIへの自動再試行とその理由）を `activity` として、`get_agent` と、期限切れで戻った `wait_agents` に付けた。従来は `running` としか分からず、固まっているのか、利用枠切れや認証の失敗で数分間再試行しているのかを親が見分けられなかった。`wait_agents` は `job_ids` を省略して期限切れになった場合も、実行中のジョブを返す。
 
+- `wait_agents` に `wait_for: "all"`（対象が全て終わるまで待つ）と `include_results: true`（終わったジョブの最終結果も返す）を追加した。複数の子へ手分けした後の、待つ・取りに行くの往復を1回にできる。待機を途中でやめた呼出し（ホスト側の期限切れなど）が終了通知を消してしまい、次の待機で届かない問題も修正した。
+
 ### 失敗したときの判断
 
 - 失敗した結果に、種類を表す `errorKind`（`usage_limit`・`rate_limit`・`overloaded`・`network`・`auth`・`model_unavailable`・`context_full`・`refused`・`invalid_output`・`child_lost`）と、分かる場合は再び使える時刻 `retryAt` を付けた。親が文面を読み解かずに、待つ・別の実行先へ移す・圧縮する・利用者に頼む、を選べる。実行先が構造化して報告した値だけから決め、分からなければ付けない。`usage_summary` にも種類ごとの件数を出す。

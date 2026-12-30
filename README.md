@@ -88,7 +88,7 @@ cd MultiAgentMCP
 | `run_brokered_agent` | 敵対的な子向けの認証・推論分離。毎推論で許可を再検証して受付数に数え（上限は任意設定）、操作は認証なしMXCだけで実行 |
 | `run_agents_parallel` | 複数件を並列実行 |
 | `start_agent` / `get_agent` / `list_agents` | 非同期開始・進捗・結果取得（`list_agents` は会話・常駐セッションも返す） |
-| `wait_agents` | 指定ジョブ（省略時は未読の非同期完了通知）の終了待ち。timeoutは最小値未満を補正、最大値超過は拒否。指定なしで実行中のバックグラウンドジョブも未読通知も無ければ待たずに `idle: true` で戻る |
+| `wait_agents` | 指定ジョブ（省略時は未読の非同期完了通知）の終了待ち。timeoutは最小値未満を補正、最大値超過は拒否。`wait_for: "all"` で対象が全て終わるまで待ち、`include_results: true` で最終結果も同時に受け取る。期限切れでは実行中のジョブが今していること（`activity`）を返す。指定なしで実行中のバックグラウンドジョブも未読通知も無ければ待たずに `idle: true` で戻る |
 | `send_agent_message` | 完了した会話へ追加入力。毎回モデル・Effort・権限を再検証 |
 | `steer_agent` | 実行中の子へ、中断せずに追加の指示を渡す（Codex・Claudeのfull-access会話） |
 | `fork_conversation` | 会話をその時点で分岐する（生成なし。native会話は `persist: true` のものだけ） |
@@ -119,7 +119,7 @@ cd MultiAgentMCP
 ### 非同期・会話継続・進捗
 
 - 敵対的な子を非同期実行する場合は `start_agent` に `isolation: "brokered"` を明示する。継続時も同じ指定が必須で、通常CLIへの緩和は拒否する。
-- `start_agent` は受付情報だけを即返す。`wait_agents` は終了したジョブのID・状態だけを返し、`get_agent` は既定でID・状態・最終結果だけを返す。進捗の反復取得はしない。
+- `start_agent` は受付情報だけを即返す。`wait_agents` は既定で終了したジョブのID・状態だけを返し、`get_agent` は既定でID・状態・最終結果だけを返す。実行中は、使っている道具・途中の本文・最後に動いてからの秒数・APIの再試行の理由を `activity` に付ける。失敗した結果には種類（`errorKind`）と、分かる場合は再び使える時刻（`retryAt`）が付く。進捗の反復取得はしない。
 - 障害調査時だけ `get_agent` の `include_events: true` でイベントと `lastSequence` を取得する。差分には `after_event` を併用する（直近300件まで保持）。`include_events` なしの `after_event` は入力矛盾として拒否する。
 - `include_details: true` を `get_agent` または同期実行リクエストに指定すると、使用量・`modelUsed`・`permission`・`isolation`・`effective` 等の実行メタデータを取得できる。イベントとは独立した指定。既定で除外するのは返却情報だけで、内部結果・会話履歴・制御は変更しない。
 - 成功した構造化出力は既定で `structured` のみ返し、同じ内容を `output` に二重掲載しない。非構造化出力は `output`。失敗時は生出力・エラー・警告を保持し、最終本文は切り詰めない。詳細指定では従来の完全な結果を返す。

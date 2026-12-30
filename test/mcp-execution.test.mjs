@@ -226,7 +226,9 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
     assert.equal(firstResult.permission, "full-access");
     assert.equal(firstResult.isolation, "full-access");
     const second = await call("send_agent_message", { ...req, task: "SECOND", conversation_id: first.conversationId });
-    await call("wait_agents", { job_ids: [second.jobId], timeout_ms: 5000 });
+    const both = await call("wait_agents", { job_ids: [first.jobId, second.jobId], timeout_ms: 5000, wait_for: "all", include_results: true });
+    assert.deepEqual(both.results.map(r => [r.jobId, r.status]), [[second.jobId, "succeeded"]], "終了通知を受け取り済みのジョブの本文は重ねて返さない");
+    assert.ok(both.results[0].output);
     const out = JSON.parse((await call("get_agent", { job_id: second.jobId })).result.output);
     assert.deepEqual(out.memory, ["FIRST", "SECOND"]);
     assert.equal(out.resent, false);
