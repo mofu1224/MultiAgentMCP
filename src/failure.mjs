@@ -33,7 +33,7 @@ export function codexFailure(info, limits) {
   if (typeof info === "string") {
     const kind = CODEX[info];
     // 使い切った枠のうち、最後に空くものの時刻まで使えない。
-    const resets = kind !== "usage_limit" ? [] : [limits?.primary, limits?.secondary].filter(w => w?.usedPercent >= 100 && w.resetsAt).map(w => w.resetsAt);
+    const resets = kind !== "usage_limit" ? [] : [limits?.primary, limits?.secondary].filter(w => w?.usedPercent >= 100 && w.resetsAt * 1000 > Date.now()).map(w => w.resetsAt);
     return failure(kind, resets.length ? Math.max(...resets) : undefined);
   }
   const [name, detail] = info && typeof info === "object" ? Object.entries(info)[0] || [] : [];

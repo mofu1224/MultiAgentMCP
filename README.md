@@ -138,7 +138,7 @@ cd MultiAgentMCP
 
 - 既定では会話をディスクに残さない。`start_agent` / `run_agent` に `persist: true` を付けた会話だけ、実行先CLI自身の会話記録（Codexの `sessions`、Claude Codeの `projects`）へ残す。full-accessのCodex・Claude専用で、agy・制限権限・brokeredでは指定を拒否する。毎回指定したくない場合は `config.json` の `policy.persistConversations: true` で既定を変えられる。
 - 保存した会話は、子の異常終了・常駐上限や未使用による自動解放・サーバーの再起動の後も、同じ `conversation_id` に次の入力を送るだけで続く（結果に `resumed: true`）。失敗したターンは自動で再実行しない。続けられる失敗には `resumable: true` が付く。
-- 台帳（`data/control.sqlite`）には会話ID・実行先の会話ID・モデル・作業場所・`label`・時刻だけを残し、依頼と応答の本文は残さない。再起動後は `list_agents` の `savedConversations` を `label` で見分ける。同じ会話を同時に使えるのは1つのサーバーだけで、使用中のサーバーが終了すると引き継げる。
+- 台帳（`data/control.sqlite`）には会話ID・実行先の会話ID・モデル・作業場所・`label`・時刻と、実行中のターンの開始時刻・子のPIDだけを残し、依頼と応答の本文は残さない。再起動後は `list_agents` の `savedConversations` を `label` で見分ける。同じ会話を同時に使えるのは1つのサーバーだけで、使用中のサーバーが終了すると引き継げる。
 - `fork_conversation` は会話をその時点で分岐する。元の会話がその後に進んでも、分岐先は分岐した位置から始まる。`fork_session_id` に実行先CLIの会話IDを渡すと、利用者がCLIで使っていた会話からも分岐できる（元の会話は変わらない）。
 - `close_conversation` は保存した会話の子プロセスだけを閉じる。`delete_saved: true` で台帳と実行先の会話記録を消す（Codexは公式の `thread/delete`、Claudeは完全一致の会話IDのファイル）。Codexは分岐先が残る会話を消せないため、分岐先から消す。
 
