@@ -24,12 +24,14 @@ after(async () => { await control.shutdown(); control.runner.coordinator.close()
 const base = { provider: "claude", model: "m1", effort: "low", cwd: dir };
 
 test("背景の作業: 結果で知らせ、終わった後の子の報告を同じジョブに足して、もう一度通知する", async () => {
-  const { jobId, conversationId } = control.start({ ...base, task: "BACKGROUND" });
+  const gate = "background-done"; // これを置くまで、子の背景の作業は終わらない
+  const { jobId, conversationId } = control.start({ ...base, task: `BACKGROUND UNTIL=${gate}` });
   const first = await control.waitAny({ timeout_ms: 5000 });
   assert.deepEqual(first.completed.map(c => [c.jobId, c.followUp]), [[jobId, undefined]]);
   assert.deepEqual(agentResult(control.get(jobId).result).backgroundTasks, [{ type: "local_bash", description: "試験を背景で実行" }], "見張り等の常駐物は含めない");
   assert.equal(control.conversations()[0].backgroundTasks.length, 1);
   assert.deepEqual((await control.waitAny({ timeout_ms: 20 })).background.map(b => b.conversationId), [conversationId], "待っている理由が分かる");
+  writeFileSync(path.join(dir, gate), "");
   const second = await control.waitAny({ timeout_ms: 5000 });
   assert.deepEqual(second.completed.map(c => [c.jobId, c.followUp]), [[jobId, true]]);
   const result = agentResult(control.get(jobId).result);
@@ -45,14 +47,15 @@ test("背景の作業: 結果と同時に届いた続きの報告も失わない
   const { jobId, conversationId } = control.start({ ...base, task: "BACKGROUND NOW" });
   await control.wait(jobId);
   for (let i = 0; i < 100 && !control.get(jobId).result.followUps; i++) await new Promise(r => setTimeout(r, 20));
-  const { output, followUps } = control.get(jobId).result;
+  const { output, followUps, backgroundTasks } = control.get(jobId).result;
   assert.match(output, /BACKGROUND NOW/);
   assert.deepEqual(followUps.map(f => f.output), ["背景の試験に合格"]);
+  assert.equal(backgroundTasks, undefined, "報告まで済んだ作業を、まだ続いていると示さない");
   await control.close(conversationId);
 });
 
 test("常駐枠: 背景で作業中の子は、待機中の他の子より後に解放する", async () => {
-  const busy = control.start({ ...base, task: "BACKGROUND FOREVER" });
+  const busy = control.start({ ...base, task: "BACKGROUND" });
   await control.wait(busy.jobId);
   const idle = control.start({ ...base, task: "IDLE" });
   await control.wait(idle.jobId);
