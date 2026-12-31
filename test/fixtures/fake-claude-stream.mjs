@@ -69,13 +69,38 @@ function next() {
     return result("success", "", false, { local_command: "clear" });
   }
   out({ type: "assistant", message: { content: [{ type: "tool_use", id: "b1", name: "Bash" }], usage: { input_tokens: 10, cache_read_input_tokens: 1000 * memory.length, cache_creation_input_tokens: 1000 } } });
+  if (text.includes("WORK")) { // 本文・道具の開始・再試行を伝えたまま動き続ける（外から様子を見るため）
+    out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "b1", is_error: false }] } });
+    out({ type: "assistant", message: { content: [{ type: "text", text: "調査を終えました" }] } });
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id: "w1", name: "Bash", input: { command: "npm test", description: "試験" } }] } });
+    out({ type: "assistant", parent_tool_use_id: "w1", message: { content: [{ type: "tool_use", id: "inner", name: "Read", input: {} }] } });
+    if (text.includes("RETRY")) out({ type: "system", subtype: "api_retry", attempt: 3, max_retries: 10, retry_delay_ms: 60000, error_status: 401, error: "authentication_failed" });
+    return;
+  }
   if (text.includes("HANG") || text.includes("IGNORE")) return;
+  const [, failure] = text.match(/FAIL:(\S+)/) || []; // 実CLIと同じ形（errorの付いた合成メッセージ＋is_errorの結果）で失敗させる
+  if (failure) {
+    const { category, status = null, reason = "api_error", rateLimit } = JSON.parse(failure);
+    if (rateLimit) out({ type: "rate_limit_event", rate_limit_info: rateLimit });
+    out({ type: "assistant", uuid: `at-${memory.length}`, error: category, is_api_error_message: true, message: { model: "<synthetic>", content: [{ type: "text", text: "failed" }] } });
+    return result("success", "failed", true, { api_error_status: status, terminal_reason: reason });
+  }
   const finishTool = () => {
     if (!pending) return;
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "b1", is_error: false }] } });
     // ツールの合間に届いていた途中指示は、同じターンの続きへ取り込まれる
     if (text.includes("TOOL")) for (const steer of queue.splice(0)) { replay(steer.uuid, steer.text); lifecycle(steer.uuid, "started"); memory.push(steer.text); }
+    // 背景の作業（終わると自発的なターンが始まる）。NOWは、依頼の結果と同じ読取りに続きまで届く場合。
+    if (text.includes("BACKGROUND")) out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_type: "local_bash", description: "試験を背景で実行" }, { task_type: "monitor", description: "監視", ambient: true }] });
     respond(text);
+    if (text.includes("BACKGROUND")) {
+      const report = () => {
+        if (pending) return void setTimeout(report, 20); // 実CLI同様、依頼のターンの途中には割り込まない
+        pending = {}; // 続きのターンの間に届いた依頼は、その後に始める
+        out({ type: "system", subtype: "background_tasks_changed", tasks: [] }); init(); result("success", "背景の試験に合格");
+      };
+      if (text.includes("NOW")) report(); else if (!text.includes("FOREVER")) setTimeout(report, 200);
+    }
     if (text.includes("DIE_AFTER")) setTimeout(() => process.exit(3), 20); // 応答後、待機中に異常終了する
     if (text.includes("SPONTANEOUS")) setTimeout(() => { pending = {}; init(); setTimeout(() => result("success", "background task"), 60); }, 20); // 背景タスクの完了による自発的なターン
   };
@@ -105,6 +130,9 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
   if (subtype === "initialize") return ok({ commands: [
     { name: "compact", description: "圧縮" }, { name: "context", description: "文脈" }, { name: "clear", description: "消去", aliases: ["reset"] },
     { name: "model", description: "モデル変更" }, { name: "usage", description: "使用量", aliases: ["cost"] }, { name: "speed", description: "別名", aliases: ["fast"] } ] });
+  if (subtype === "get_usage") return ok(process.env.FAKE_NO_PLAN ? { rate_limits_available: false, rate_limits: null }
+    : { subscription_type: "max", rate_limits_available: true, rate_limits: { five_hour: { utilization: 42, resets_at: "2100-01-01T00:00:00Z" },
+      seven_day: { utilization: 100, resets_at: "2100-01-03T00:00:00Z" }, seven_day_opus: null, model_scoped: [{ display_name: "Big", utilization: 5, resets_at: null }] } });
   if (subtype === "apply_flag_settings") { if (msg.request.settings.effortLevel !== "nope") effort = msg.request.settings.effortLevel; return ok(); }
   if (subtype === "get_settings") return ok({ applied: { model, effort } });
   if (subtype === "cancel_async_message") {

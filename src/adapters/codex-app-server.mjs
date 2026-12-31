@@ -6,6 +6,7 @@
 import { spawnLongLived, runProcess } from "../proc.mjs";
 import { awaitTurn, lineReader, cancelledBeforeInput } from "./session.mjs";
 import { usageDelta } from "../usage.mjs";
+import { codexFailure } from "../failure.mjs";
 import { readFileSync } from "node:fs";
 
 const CLIENT = { name: "multiagentmcp", title: null,
@@ -70,6 +71,23 @@ export function reviewTarget(args = "") {
   return { type: "custom", instructions: text };
 }
 
+/** 作業中の様子として親に見せる項目。推論・本文など、道具の使用でないものはnull。 */
+export function codexTool(item) {
+  switch (item?.type) {
+    case "commandExecution": {
+      // commandはシェルの起動引数を含むため、分かる場合は実際のコマンドだけを見せる。
+      const [action, ...others] = item.commandActions || [];
+      return { id: item.id, name: "shell", detail: action?.command && !others.length ? action.command : item.command };
+    }
+    case "fileChange": return { id: item.id, name: "edit", detail: (item.changes || []).map(c => c?.path).filter(Boolean).join(", ") };
+    case "mcpToolCall": return { id: item.id, name: `${item.server}.${item.tool}` };
+    case "dynamicToolCall": return { id: item.id, name: String(item.tool) };
+    case "webSearch": return { id: item.id, name: "web_search", detail: item.query };
+    case "contextCompaction": return { id: item.id, name: "compact" };
+    default: return null;
+  }
+}
+
 /** thread/start応答の実効値を要求と照合する。不一致は失敗として返し、別設定で続行しない。 */
 export function verifyThreadStart(response, { model, effort, persist = false }) {
   const sandbox = response?.sandbox?.type ?? response?.sandbox ?? null;
@@ -105,6 +123,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
   // app-serverの使用量は会話全体の累計。最後に見た累計を覚え、ターンごとの使用量は差分で求める。
   let lastTotal = resume ? usageBaseline : {};
   let checkpoint; // 直近に終わったターンのID（分岐の位置）
+  let limits = null; // 直近に通知されたアカウントの利用枠（差分通知のため、値のある項目だけ重ねる）
   const pending = new Map(), nativeToOurs = new Map();
   const fail = error => {
     for (const { reject } of pending.values()) reject(error);
@@ -129,8 +148,16 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
 
   const onNotification = (method, params) => {
     const native = params?.turnId ?? params?.turn?.id ?? null;
-    if (params?.threadId && threadId && params.threadId !== threadId) return; // 別スレッド（レビュー用の内部会話等）
+    if (params?.threadId && threadId && params.threadId !== threadId) { // 別スレッド（レビュー用の内部会話等）
+      current?.onEvent?.({ turnId: current.turnId, type: "activity" }); // 内容は混ぜず、動いていることだけを伝える
+      return;
+    }
     if (method === "thread/tokenUsage/updated" && !current) lastTotal = params.tokenUsage?.total ?? lastTotal;
+    if (method === "account/rateLimits/updated") {
+      const update = Object.fromEntries(Object.entries(params?.rateLimits || {}).filter(([, v]) => v !== null));
+      limits = update.limitId && limits?.limitId && update.limitId !== limits.limitId ? update : { ...limits, ...update };
+      return;
+    }
     if (!current) return;
     // 圧縮・シェルの要求は応答でターンIDを返さないため、直後のturn/startedのIDをこのターンのものとして採用する。
     if (method === "turn/started" && native && current.adopt && current.nativeId === null && !nativeToOurs.has(native))
@@ -145,6 +172,8 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
     }
     switch (method) {
       case "turn/started": emit({ type: "turn_started" }); break;
+      case "item/started": { const tool = codexTool(params.item); if (tool) emit({ type: "activity", tool }); break; }
+      case "turn/plan/updated": emit({ type: "activity", plan: params.plan }); break;
       case "item/completed":
         if (params.item?.type === "agentMessage") current.lastMessage = params.item.text ?? "";
         if (params.item?.type === "commandExecution") {
@@ -154,6 +183,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
             current.shell = { output: params.item.aggregatedOutput ?? "", exitCode: params.item.exitCode ?? null };
         }
         if (params.item?.type === "exitedReviewMode" && params.item.review) current.lastMessage = params.item.review;
+        emit({ type: "activity", done: params.item?.id, ...(params.item?.type === "agentMessage" && { message: params.item.text }) });
         emit({ type: "item_completed", itemType: params.item?.type });
         break;
       case "thread/tokenUsage/updated": {
@@ -166,7 +196,13 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
         if (last?.totalTokens) current.context = { usedTokens: last.totalTokens, windowTokens: modelContextWindow ?? null };
         break;
       }
-      case "error": if (!params.willRetry) current.errors.push(params.error?.message || "unknown error"); break;
+      case "error": if (params.willRetry) {
+        const { kind: reason = "network", retryAt: resetsAt } = codexFailure(params.error?.codexErrorInfo, limits) || {};
+        emit({ type: "activity", retry: { reason, attempt: ++current.retries, resetsAt } });
+      } else {
+        current.errors.push(params.error?.message || "unknown error");
+        current.errorInfo ??= params.error?.codexErrorInfo ?? null;
+      } break;
       case "turn/completed": {
         const turn = params.turn || {};
         checkpoint = native ?? checkpoint;
@@ -179,11 +215,13 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
         } else {
           const error = turn.error?.message || current.errors.join("\n") || `turn status=${turn.status}`;
           emit({ type: "turn_completed", error });
-          current.resolve({ ok: false, error });
+          const failure = codexFailure(turn.error?.codexErrorInfo ?? current.errorInfo, limits);
+          current.resolve({ ok: false, error, ...(failure && { failure }) });
         }
         break;
       }
-      default: break;
+      // 本文・出力の差分は内容を積まず、動いていることだけを記録する。
+      default: if (/[dD]elta$/.test(method)) emit({ type: "activity" }); break;
     }
   };
 
@@ -253,7 +291,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
     let resolveEnded, rejectEnded;
     const ended = new Promise((resolve, reject) => { resolveEnded = resolve; rejectEnded = reject; });
     ended.catch(() => {}); // turn/start応答前に終了した場合も未処理のrejectionを作らない
-    current = { turnId, nativeId: null, buffer: [], onEvent, lastMessage: "", usage: {}, baseTotal: lastTotal, context: null, errors: [],
+    current = { turnId, nativeId: null, buffer: [], onEvent, lastMessage: "", usage: {}, baseTotal: lastTotal, context: null, errors: [], errorInfo: null, retries: 0,
       shell: null, toolUsage: { shellCalls: 0, successfulShellCalls: 0 }, resolve: resolveEnded, reject: rejectEnded };
     const state = current;
     const identify = nativeId => {
@@ -317,6 +355,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
       persistence: persist ? "codex（会話記録へ保存。thread/resumeで再開）" : "ephemeral（app-serverのthread/start ephemeral=true。プロセス内のみ）" },
     effective: { ...opened, continuation: "native-process", verifiedBy: resume ? `${resume.fork ? "thread/fork" : "thread/resume"}応答` : "thread/start応答" },
     get alive() { return !closed && !dead && proc.alive; },
+    get pid() { return proc.child.pid; },
     /** 再開に使える会話ID。最初のターンが始まるまでは会話記録が作られないためnull。 */
     get nativeId() { return materialized ? threadId : null; },
     get usageBaseline() { return lastTotal; },
@@ -373,9 +412,8 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
   };
 }
 
-/** 保存した会話をCodex自身の記録から削除する（公式のthread/delete）。失敗した理由を返し、例外は投げない。 */
-export async function deleteCodexThreads({ command = "codex", prefixArgs = [], ids, cwd, env, timeoutMs = STARTUP_TIMEOUT_MS }) {
-  const problems = [];
+/** 会話を開かない短い用事のためにapp-serverを起動し、fn(request)の間だけ使う。停止まで待つ。 */
+async function withAppServer({ command = "codex", prefixArgs = [], cwd, env, timeoutMs = STARTUP_TIMEOUT_MS }, fn) {
   let proc, timer;
   try {
     proc = spawnLongLived({ command, args: [...prefixArgs, "app-server", ...DISABLED_FEATURES, "-c", "notify=[]"], cwd, env });
@@ -400,23 +438,39 @@ export async function deleteCodexThreads({ command = "codex", prefixArgs = [], i
     const init = await request("initialize", { clientInfo: CLIENT });
     if (init.error) throw new Error(init.error.message);
     proc.child.stdin.write(`${JSON.stringify({ method: "initialized" })}\n`);
-    // レビュー等でCodexが作った内部の子スレッドは、親を消しても記録が残るため先に消す。一覧に未対応の版では親だけを消す。
-    const children = [];
-    for (let cursor = null, page = 0; page < 20; page++) {
-      const { result } = await request("thread/list", { cwd, limit: 100, cursor,
-        sourceKinds: ["subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther"] });
-      children.push(...(result?.data || []).filter(t => ids.includes(t.parentThreadId)).map(t => t.id));
-      cursor = result?.nextCursor ?? null;
-      if (!cursor) break;
-    }
-    for (const id of [...children, ...ids]) {
-      const response = await request("thread/delete", { threadId: id });
-      if (response.error && !/no rollout found|not found/i.test(response.error.message || "")) problems.push(response.error.message);
-    }
-  } catch (error) { problems.push(error.message); }
-  finally {
+    return await fn(request);
+  } finally {
     clearTimeout(timer);
-    await proc?.stop().catch(error => problems.push(error.message));
+    await proc?.stop();
   }
+}
+
+/** アカウントの利用枠を読む（会話もモデル生成も行わない）。 */
+export async function readCodexLimits(options = {}) {
+  const { result, error } = await withAppServer({ timeoutMs: 20000, ...options }, request => request("account/rateLimits/read"));
+  if (error) throw new Error(error.message || "account/rateLimits/readが失敗しました");
+  return result;
+}
+
+/** 保存した会話をCodex自身の記録から削除する（公式のthread/delete）。失敗した理由を返し、例外は投げない。 */
+export async function deleteCodexThreads({ ids, cwd, ...options }) {
+  const problems = [];
+  try {
+    await withAppServer({ cwd, ...options }, async request => {
+      // レビュー等でCodexが作った内部の子スレッドは、親を消しても記録が残るため先に消す。一覧に未対応の版では親だけを消す。
+      const children = [];
+      for (let cursor = null, page = 0; page < 20; page++) {
+        const { result } = await request("thread/list", { cwd, limit: 100, cursor,
+          sourceKinds: ["subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther"] });
+        children.push(...(result?.data || []).filter(t => ids.includes(t.parentThreadId)).map(t => t.id));
+        cursor = result?.nextCursor ?? null;
+        if (!cursor) break;
+      }
+      for (const id of [...children, ...ids]) {
+        const response = await request("thread/delete", { threadId: id });
+        if (response.error && !/no rollout found|not found/i.test(response.error.message || "")) problems.push(response.error.message);
+      }
+    });
+  } catch (error) { problems.push(error.message); }
   return problems.length ? `Codexの会話記録を削除できませんでした: ${problems.join("; ")}` : null;
 }

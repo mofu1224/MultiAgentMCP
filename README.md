@@ -87,8 +87,9 @@ cd MultiAgentMCP
 | `run_agent` | 1件実行。`provider` `model` `effort` `task` `role` `context` `files` `cwd` `permission` `timeout_ms` `json_schema` |
 | `run_brokered_agent` | 敵対的な子向けの認証・推論分離。毎推論で許可を再検証して受付数に数え（上限は任意設定）、操作は認証なしMXCだけで実行 |
 | `run_agents_parallel` | 複数件を並列実行 |
+| `get_usage_limits` | 契約の利用枠（5時間・7日など）の使用率と戻る時刻（モデル生成なし。Codex・Claudeのログイン接続だけ） |
 | `start_agent` / `get_agent` / `list_agents` | 非同期開始・進捗・結果取得（`list_agents` は会話・常駐セッションも返す） |
-| `wait_agents` | 指定ジョブ（省略時は未読の非同期完了通知）の終了待ち。timeoutは最小値未満を補正、最大値超過は拒否。指定なしで実行中のバックグラウンドジョブも未読通知も無ければ待たずに `idle: true` で戻る |
+| `wait_agents` | 指定ジョブ（省略時は未読の非同期完了通知）の終了待ち。timeoutは最小値未満を補正、最大値超過は拒否。`wait_for: "all"` で対象が全て終わるまで待ち、`include_results: true` で最終結果も同時に受け取る。期限切れでは実行中のジョブが今していること（`activity`）を返す。指定なしで実行中のバックグラウンドジョブも未読通知も無ければ待たずに `idle: true` で戻る |
 | `send_agent_message` | 完了した会話へ追加入力。毎回モデル・Effort・権限を再検証 |
 | `steer_agent` | 実行中の子へ、中断せずに追加の指示を渡す（Codex・Claudeのfull-access会話） |
 | `fork_conversation` | 会話をその時点で分岐する（生成なし。native会話は `persist: true` のものだけ） |
@@ -119,12 +120,12 @@ cd MultiAgentMCP
 ### 非同期・会話継続・進捗
 
 - 敵対的な子を非同期実行する場合は `start_agent` に `isolation: "brokered"` を明示する。継続時も同じ指定が必須で、通常CLIへの緩和は拒否する。
-- `start_agent` は受付情報だけを即返す。`wait_agents` は終了したジョブのID・状態だけを返し、`get_agent` は既定でID・状態・最終結果だけを返す。進捗の反復取得はしない。
+- `start_agent` は受付情報だけを即返す。`wait_agents` は既定で終了したジョブのID・状態だけを返し、`get_agent` は既定でID・状態・最終結果だけを返す。実行中は、使っている道具・途中の本文・最後に動いてからの秒数・APIの再試行の理由を `activity` に付ける。失敗した結果には種類（`errorKind`）と、分かる場合は再び使える時刻（`retryAt`）が付く。進捗の反復取得はしない。
 - 障害調査時だけ `get_agent` の `include_events: true` でイベントと `lastSequence` を取得する。差分には `after_event` を併用する（直近300件まで保持）。`include_events` なしの `after_event` は入力矛盾として拒否する。
 - `include_details: true` を `get_agent` または同期実行リクエストに指定すると、使用量・`modelUsed`・`permission`・`isolation`・`effective` 等の実行メタデータを取得できる。イベントとは独立した指定。既定で除外するのは返却情報だけで、内部結果・会話履歴・制御は変更しない。
 - 成功した構造化出力は既定で `structured` のみ返し、同じ内容を `output` に二重掲載しない。非構造化出力は `output`。失敗時は生出力・エラー・警告を保持し、最終本文は切り詰めない。詳細指定では従来の完全な結果を返す。
 - 出力形式未指定時だけ、結論・成果物・検証結果・未確認事項または阻害要因を簡潔に報告し、途中の実況・試行履歴を省く指示を子へ追加する。`output_instructions` / `json_schema` 指定時はそれを優先する。これは報告指示であり、内容の正しさを保証する検証ではない。
-- 結果の `conversationId` を次の `send_agent_message` / `run_agent` の `conversation_id` に渡す。モデル・Effort・cwdは次ターンでも明示する。同一会話でprovider/cwd/権限/隔離方式を変更したり同時ターンを開始したりはできない。
+- 結果の `conversationId` を次の `send_agent_message` / `run_agent` の `conversation_id` に渡す。モデル・Effortは次ターンでも明示する。provider・cwd・権限は会話に固定で、`send_agent_message` では省略できる（会話のものを使う）。同一会話でprovider/cwd/権限/隔離方式を変更したり同時ターンを開始したりはできない。
 - **native会話**（full-access）: 会話ごとに常駐する子プロセス（Codex app-server / Claude stream-json）へ新しい入力だけを送る。履歴は子プロセス内にだけあり、Codexは `ephemeral=true`、Claudeは `--no-session-persistence` でディスクへ会話を保存しない（実機で `~/.codex/sessions`・`~/.claude/projects` に新規ファイルが増えないことを確認）。Codexは会話中のモデル/Effort変更に対応。Claudeもモデル変更（制御要求 `set_model`、切替後のinit応答で照合）とEffort変更（`apply_flag_settings`、`get_settings` で照合。反映されない版では会話を保ったまま失敗を返す）に対応。agyはモデル変更に未対応で、実行中ターンの中断要求が無いため取消時は子プロセスを終了し、その会話は継続不能になる。常駐数は `policy.maxLiveSessions`（既定6）。親が閉じ忘れても止まらないよう、上限に達したときは最も長く使われていない待機中の会話の子プロセスを解放して新しい会話を受け付け、`policy.liveSessionIdleMs`（既定30分）使われていない子プロセスも解放する（全て実行中なら上限エラー）。解放された会話は `evicted` と表示され、継続要求には理由付きで拒否する。保持ジョブ（`policy.maxRetainedJobs`、既定100）も終わったものから古い順に捨て、受付を止めない。開始時に実効モデル・権限を実行先の応答と照合し、不一致なら開始しない。中断に従わない子は強制終了し、その会話だけ継続不能にする（通常経路へ自動切替しない）。
 - **replay会話**（制限権限・brokered）: 過去の実行プロンプト・添付スナップショット・応答をメモリから明示的に再送する。上限超過時は黙って履歴を切らず、新しい会話を要求する。
 - サーバー再起動後に続けられるのは、次の節の `persist: true` で保存した会話だけ。
@@ -137,7 +138,7 @@ cd MultiAgentMCP
 
 - 既定では会話をディスクに残さない。`start_agent` / `run_agent` に `persist: true` を付けた会話だけ、実行先CLI自身の会話記録（Codexの `sessions`、Claude Codeの `projects`）へ残す。full-accessのCodex・Claude専用で、agy・制限権限・brokeredでは指定を拒否する。毎回指定したくない場合は `config.json` の `policy.persistConversations: true` で既定を変えられる。
 - 保存した会話は、子の異常終了・常駐上限や未使用による自動解放・サーバーの再起動の後も、同じ `conversation_id` に次の入力を送るだけで続く（結果に `resumed: true`）。失敗したターンは自動で再実行しない。続けられる失敗には `resumable: true` が付く。
-- 台帳（`data/control.sqlite`）には会話ID・実行先の会話ID・モデル・作業場所・`label`・時刻だけを残し、依頼と応答の本文は残さない。再起動後は `list_agents` の `savedConversations` を `label` で見分ける。同じ会話を同時に使えるのは1つのサーバーだけで、使用中のサーバーが終了すると引き継げる。
+- 台帳（`data/control.sqlite`）には会話ID・実行先の会話ID・モデル・作業場所・`label`・時刻と、実行中のターンの開始時刻・子のPIDだけを残し、依頼と応答の本文は残さない。再起動後は `list_agents` の `savedConversations` を `label` で見分ける。同じ会話を同時に使えるのは1つのサーバーだけで、使用中のサーバーが終了すると引き継げる。
 - `fork_conversation` は会話をその時点で分岐する。元の会話がその後に進んでも、分岐先は分岐した位置から始まる。`fork_session_id` に実行先CLIの会話IDを渡すと、利用者がCLIで使っていた会話からも分岐できる（元の会話は変わらない）。
 - `close_conversation` は保存した会話の子プロセスだけを閉じる。`delete_saved: true` で台帳と実行先の会話記録を消す（Codexは公式の `thread/delete`、Claudeは完全一致の会話IDのファイル）。Codexは分岐先が残る会話を消せないため、分岐先から消す。
 

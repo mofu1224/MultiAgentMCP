@@ -25,7 +25,7 @@
 
 ## 本プロジェクトの追加（原典に無いもの）
 
-`session-store.mjs`（保存した会話の台帳）、`control.mjs` の再開・分岐・途中指示・コマンド実行。会話の本文は実行先CLIの記録に任せ、原典のrollout保存・thread storeは移植していない。
+`session-store.mjs`（保存した会話の台帳）、`activity.mjs`（実行中の子が今していることの要約。メモリ内だけ）、`control.mjs` の再開・分岐・途中指示・コマンド実行。会話の本文は実行先CLIの記録に任せ、原典のrollout保存・thread storeは移植していない。
 
 ## 除外
 

@@ -8,8 +8,11 @@ import { readFileSync, existsSync } from "node:fs";
 const [targetArg, expectedArg] = process.argv.slice(2);
 if (!targetArg) { console.error("使い方: node verify-install.mjs <導入先フォルダ> [期待ツール数]"); process.exit(2); }
 const target = path.resolve(targetArg);
-// 共通18ツール＋brokered（run_brokered_agent）＋隔離実行（sandbox_status・run_isolated_code）
-const expectedFor = platform => 18 + (platform?.brokered ? 1 : 0) + (platform?.isolatedCode ? 2 : 0);
+// 期待数は導入先のserver.mjsの登録から数える（ツールを追加するたびに、ここの数を直し忘れないようにする）。
+const source = readFileSync(path.join(target, "src", "server.mjs"), "utf8");
+const registered = condition => source.split(/\r?\n/).filter(line => line.startsWith(`${condition}server.registerTool(`)).length;
+const expectedFor = platform => registered("") + (platform?.brokered ? registered("if (features.brokered) ") : 0)
+  + (platform?.isolatedCode ? registered("if (features.isolatedCode) ") : 0);
 const sdk = p => import(pathToFileURL(path.join(target, "node_modules", "@modelcontextprotocol", "sdk", "dist", "esm", p)).href);
 const { Client } = await sdk("client/index.js");
 const { StdioClientTransport } = await sdk("client/stdio.js");

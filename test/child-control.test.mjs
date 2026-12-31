@@ -365,6 +365,30 @@ test("wait_agents: 終了で戻り、timeoutをmin/maxで補正し、終了済�
   assert.ok(anyDone.completed.some(n => n.jobId === any.jobId));
 });
 
+test("wait_agents: allは対象が全て終わるまで戻らず、待機をやめた呼出しは終了通知を失わせない", async () => {
+  const { control, cwd } = setupControl();
+  const quick = control.start(base(cwd)), blocked = control.start(base(cwd, { task: "BLOCK" }));
+  const ids = [quick.jobId, blocked.jobId];
+  await control.wait(quick.jobId);
+  await until(() => control.get(blocked.jobId).agentStatus === "running", "実行中");
+  const abandoned = new AbortController();
+  const waiting = control.waitAny({ job_ids: ids, timeout_ms: 5000, wait_for: "all" }, { signal: abandoned.signal });
+  abandoned.abort();
+  assert.deepEqual((await waiting).completed, [], "届かない応答で通知を取り出さない");
+  const expired = await control.waitAny({ job_ids: ids, timeout_ms: 1, wait_for: "all" });
+  assert.equal(expired.timedOut, true);
+  assert.deepEqual(expired.completed.map(n => n.jobId), [quick.jobId], "先に終わった分は、期限切れでも伝える");
+  assert.deepEqual(expired.jobs.map(j => !!j.activity), [false, true]);
+  const all = control.waitAny({ timeout_ms: 5000, wait_for: "all" }); // job_ids省略: 動いているバックグラウンドジョブ全て
+  const third = control.start(base(cwd));
+  await control.wait(third.jobId);
+  control.cancel(blocked.jobId);
+  const done = await all;
+  assert.equal(done.timedOut, false);
+  assert.deepEqual(done.completed.map(n => n.jobId).sort(), [blocked.jobId, third.jobId].sort());
+  assert.equal((await control.waitAny({ timeout_ms: 5000, wait_for: "all" })).idle, true);
+});
+
 test("shutdown: 新規受付を遮断し、実行中を停止確認してから全セッションを閉じる", async () => {
   const { control, runner, log, cwd } = setupControl();
   const idle = control.start(base(cwd));
@@ -408,6 +432,41 @@ test("同期実行(run)はwait_agents用の終了通知を積まず、古い通�
   assert.equal(waited.timedOut, true);
   assert.deepEqual(waited.completed, []);
   await control.shutdown();
+});
+
+test("同期実行(run): 利用者の取消は子を止め、ホストの期限切れは背景のジョブとして続ける", async () => {
+  const { control, cwd } = setupControl();
+  const call = async reason => {
+    const ctrl = new AbortController(), running = control.run(base(cwd, { task: "BLOCK" }), { signal: ctrl.signal });
+    const job = [...control.jobs.values()].at(-1);
+    await until(() => control.get(job.jobId).agentStatus === "running", "実行中");
+    ctrl.abort(reason);
+    return { job, running };
+  };
+  assert.equal((await (await call("ユーザーが取り消しました")).running).status, "cancelled");
+  assert.equal((await (await call()).running).status, "cancelled", "理由の無い取消は取消として扱う");
+  for (const reason of ["McpError: MCP error -32001: Request timed out", "request timeout", new Error("tool call timeout")]) {
+    const { job, running } = await call(reason);
+    const waiting = await control.waitAny({ timeout_ms: 30 });
+    assert.equal(waiting.jobs[0].jobId, job.jobId, "job_ids省略の待機でも見つかる");
+    assert.equal(control.get(job.jobId).status, "running");
+    control.cancel(job.jobId);
+    await running;
+    assert.deepEqual((await control.waitAny({ timeout_ms: 1000 })).completed.map(n => n.jobId), [job.jobId]);
+  }
+});
+
+test("同期実行(run)・待機: ホストの期限が分かっていれば、打ち切られる前に実行中のまま返す", async () => {
+  const { control, cwd } = setupControl();
+  const handed = await control.run(base(cwd, { task: "BLOCK" }), { detachAfterMs: 100 });
+  assert.equal(handed.status, "running");
+  assert.match(handed.message, /wait_agents/);
+  const started = Date.now(), waiting = await control.waitAny({ job_ids: [handed.jobId], timeout_ms: 5000 }, { hostLimitMs: 50 });
+  assert.equal(waiting.timedOut, true);
+  assert.ok(Date.now() - started < 2000);
+  control.cancel(handed.jobId);
+  assert.deepEqual((await control.waitAny({ timeout_ms: 1000 })).completed.map(n => n.jobId), [handed.jobId]);
+  assert.equal((await control.run(base(cwd), { detachAfterMs: 5000 })).status, "succeeded", "期限内に終われば結果をそのまま返す");
 });
 
 test("自動解放は停止確認まで常駐枠を保持し、新しい子を先に起動しない", async () => {

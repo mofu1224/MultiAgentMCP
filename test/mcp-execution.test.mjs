@@ -151,6 +151,7 @@ test("MCP経由で許可済み指定を実行し、許可取消・未指定を�
     assert.equal((await waitJob(pending.jobId)).status, "cancelled");
     const timed = await call("run_agent", { ...req, task: "WAIT_FOR_CANCEL", timeout_ms: 100 });
     assert.equal(timed.status, "timeout");
+    assert.match(timed.error, /期限（\d+秒.*timeout_ms/);
     assert.equal(timed.usage, undefined);
     assert.equal((await call("close_conversation", { conversation_id: first.conversationId })).closed, true);
     assert.ok((await call("get_agent", { job_id: first.jobId })).error);
@@ -195,6 +196,7 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
         async turn({ turnId, prompt, onEvent }) {
           memory.push(prompt.includes("SECOND") ? "SECOND" : prompt.includes("FIRST") ? "FIRST" : "?");
           onEvent({ turnId, type: "turn_started" });
+          if (prompt.includes("SLOW")) await new Promise(resolve => setTimeout(resolve, 600));
           onEvent({ turnId, type: "turn_completed" });
           return { ok: true, text: JSON.stringify({ memory, resent: prompt.includes("FIRST") && prompt.includes("SECOND") }), effective: { permission } };
         },
@@ -225,11 +227,22 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
     const firstResult = (await call("get_agent", { job_id: first.jobId, include_details: true })).result;
     assert.equal(firstResult.permission, "full-access");
     assert.equal(firstResult.isolation, "full-access");
-    const second = await call("send_agent_message", { ...req, task: "SECOND", conversation_id: first.conversationId });
-    await call("wait_agents", { job_ids: [second.jobId], timeout_ms: 5000 });
+    // provider・cwd・権限は会話から補い、モデル・Effortの明示と、食い違う指定の拒否は変えない
+    assert.ok((await call("send_agent_message", { task: "X", conversation_id: first.conversationId })).error);
+    assert.match((await call("send_agent_message", { ...req, cwd: path.dirname(dir), task: "X", conversation_id: first.conversationId })).error, /provider\/cwdを変更できません/);
+    assert.match((await call("send_agent_message", { model: "chosen", effort: "deep", task: "X", conversation_id: "00000000-0000-4000-8000-000000000000" })).error, /会話が存在しません|provider/);
+    const second = await call("send_agent_message", { model: "chosen", effort: "deep", task: "SECOND", conversation_id: first.conversationId });
+    const both = await call("wait_agents", { job_ids: [first.jobId, second.jobId], timeout_ms: 5000, wait_for: "all", include_results: true });
+    assert.deepEqual(both.results.map(r => [r.jobId, r.status]), [[second.jobId, "succeeded"]], "終了通知を受け取り済みのジョブの本文は重ねて返さない");
+    assert.ok(both.results[0].output);
     const out = JSON.parse((await call("get_agent", { job_id: second.jobId })).result.output);
     assert.deepEqual(out.memory, ["FIRST", "SECOND"]);
     assert.equal(out.resent, false);
+    // ホストが応答待ちの期限切れで打ち切っても、子の作業は捨てず、結果を待機で受け取れる
+    await assert.rejects(client.callTool({ name: "run_agent", arguments: { ...req, task: "SLOW" } }, undefined, { timeout: 200 }), /timed out/);
+    const recovered = await call("wait_agents", { timeout_ms: 5000, include_results: true });
+    assert.deepEqual(recovered.results.map(r => r.status), ["succeeded"]);
+    await call("close_conversation", { conversation_id: recovered.results[0].conversationId });
     const listed = await call("list_agents");
     assert.equal(listed.conversations[0].liveSession, true);
     assert.equal(listed.control.liveSessions, 1);
@@ -243,13 +256,13 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
       const conflicting = await call("run_agent", { ...req, isolation: "brokered", permission: "full-access" });
       assert.equal(conflicting.status, "rejected");
       assert.match(conflicting.error, /brokered/);
-      assert.equal(toolNames.length, 21);
+      assert.equal(toolNames.length, 22);
     } else {
       // MXCが無いOSでは動かない機能を公開しない
       for (const name of ["run_brokered_agent", "run_isolated_code", "sandbox_status"]) assert.ok(!toolNames.includes(name), name);
-      assert.equal(toolNames.length, 18);
+      assert.equal(toolNames.length, 19);
       assert.ok((await call("run_agent", { ...req, isolation: "brokered", permission: "read-only" })).error, "isolationは入力項目にない");
-      assert.match(client.getInstructions(), /このOS.*除去済み/s);
+      assert.match(client.getInstructions(), /このOS（\w+）で使えない機能: /);
       assert.equal((await call("get_policy")).fixedControl.brokeredIsolation, false);
     }
     const shared = (await call("get_policy")).shared;

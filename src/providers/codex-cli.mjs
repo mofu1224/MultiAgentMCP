@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { runProcess, resolveCommand, removeTempDir } from "../proc.mjs";
 import { opencodeInference } from "../inference-only.mjs";
-import { openCodexSession, deleteCodexThreads, CODEX_COMMANDS } from "../adapters/codex-app-server.mjs";
+import { openCodexSession, deleteCodexThreads, readCodexLimits, CODEX_COMMANDS } from "../adapters/codex-app-server.mjs";
+import { codexLimits } from "../limits.mjs";
 import { FEATURES } from "../platform.mjs";
 
 const SANDBOX = { "read-only": "read-only", "workspace-write": "workspace-write" };
@@ -55,6 +56,7 @@ export default function create(id, cfg = {}) {
     // full-access会話の継続用セッション。制限権限は下のrun（codex exec＋標準sandbox。WindowsはMXC）を維持する。
     openSession: opts => openCodexSession({ command, ...opts }),
     deleteSaved: opts => deleteCodexThreads({ command, ...opts }),
+    limits: async opts => codexLimits(await readCodexLimits({ command, ...opts })),
 
     async available() {
       return resolveCommand(command) ? { ok: true } : { ok: false, reason: `${command} が PATH にありません` };

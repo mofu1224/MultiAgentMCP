@@ -261,26 +261,33 @@ export class Runner {
         if (structured === undefined || !v.outputValidator(structured)) {
           res.ok = false;
           res.error = "モデル出力が指定されたJSON Schemaに適合しません";
+          res.failure = { kind: "invalid_output" };
           structured = undefined;
         }
       }
+      const status = aborted ? "cancelled" : timedOut ? "timeout" : res.ok ? "succeeded" : "failed";
+      const failure = status !== "failed" ? null : res.failure?.kind ? res.failure : res.broken ? { kind: "child_lost" } : null;
       const result = {
-        runId, rootId: v.rootId, isolation: v.isolation, status: aborted ? "cancelled" : timedOut ? "timeout" : res.ok ? "succeeded" : "failed",
+        runId, rootId: v.rootId, isolation: v.isolation, status,
         provider: req.provider, modelRequested: v.model, modelUsed: res.modelUsed || null,
         effort: v.effort, permission: v.permission, depth: v.depth,
         durationMs: Date.now() - started, output: res.text ?? "",
         ...(structured !== undefined && { structured }), usage: res.usage || {},
         ...(normalizeUsage(res.usage) && { tokens: describeTokens(normalizeUsage(res.usage)) }),
         ...(res.context && { context: res.context }),
+        ...(res.backgroundTasks?.length && { backgroundTasks: res.backgroundTasks }),
         toolUsage: res.toolUsage || {},
         ...(res.isolationEvidence && { isolationEvidence: res.isolationEvidence }),
         ...(res.brokerSteps && { brokerSteps: res.brokerSteps }),
         ...(res.effective && { effective: res.effective }),
-        ...(res.error && { error: String(res.error).slice(0, 4000) }),
+        // 期限切れは「中断されました」だけでは利用者の取消と区別できない。どの期限かと、延ばせることを伝える。
+        ...(status === "timeout" ? { error: `実行の期限（${Math.round(checked.timeoutMs / 1000)}秒。待機を含む）に達したため中断しました。長い作業はtimeout_msで延ばせます（最大${Math.round(Math.min(this.cfg.policy.maxTimeoutMs, CONTROL.maxTimeoutMs) / 1000)}秒）${res.broken ? `。${res.broken}` : ""}` }
+          : res.error && { error: String(res.error).slice(0, 4000) }),
+        ...(failure && { errorKind: failure.kind, ...(failure.retryAt && { retryAt: failure.retryAt }) }),
         ...((v.warnings.length || res.warnings?.length) && { warnings: [...v.warnings, ...(res.warnings || [])] }),
       };
       this.log.append({ ...base, phase: "end", endedAt: new Date().toISOString(),
-        ok: result.status === "succeeded", status: result.status, timedOut,
+        ok: result.status === "succeeded", status: result.status, timedOut, ...(failure && { errorKind: failure.kind }),
         modelUsed: result.modelUsed, ...(Array.isArray(res.modelsObserved) && res.modelsObserved.length && { modelsObserved: res.modelsObserved }),
         usage: result.usage, durationMs: result.durationMs });
       return result;

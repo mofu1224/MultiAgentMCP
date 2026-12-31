@@ -43,7 +43,7 @@ export class RunLog {
     // 本文やエラーの部分文字列でも秘密が漏れるため、記録可能なメタデータだけを選ぶ。
     const fields = ["runId", "rootId", "parentRun", "depth", "provider",
       "modelRequested", "modelUsed", "modelsObserved", "effort", "permission", "isolation",
-      "phase", "operation", "startedAt", "endedAt", "ok", "status", "timedOut", "durationMs"];
+      "phase", "operation", "startedAt", "endedAt", "ok", "status", "timedOut", "errorKind", "durationMs"];
     const entry = Object.fromEntries(fields.filter(k => rec[k] !== undefined).map(k => [k, rec[k]]));
     if (rec.usage && typeof rec.usage === "object")
       entry.usage = Object.fromEntries(Object.entries(rec.usage).filter(([, v]) => typeof v === "number" && Number.isFinite(v)));
@@ -110,6 +110,7 @@ export class RunLog {
       const k = `${r.provider}/${r.modelUsed || r.modelRequested || "(default)"}`;
       const a = (agg[k] ||= { provider: r.provider, model: r.modelUsed || r.modelRequested || null, runs: 0, ok: 0, failed: 0, timedOut: 0, totalMs: 0, usage: {}, tokens: null });
       a.runs++; r.ok ? a.ok++ : a.failed++; if (r.timedOut) a.timedOut++;
+      if (r.errorKind) (a.errorKinds ||= {})[r.errorKind] = (a.errorKinds[r.errorKind] || 0) + 1;
       a.totalMs += r.durationMs || 0;
       for (const [uk, uv] of Object.entries(r.usage || {})) if (typeof uv === "number") a.usage[uk] = (a.usage[uk] || 0) + uv;
       const tokens = r.tokens || normalizeUsage(r.usage); // 旧版の記録には共通化した値が無い

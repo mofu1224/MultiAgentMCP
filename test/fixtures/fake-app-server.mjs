@@ -122,6 +122,22 @@ function startTurn(id, params) {
   memory.push(text);
   if (text.includes("DIE_NOW")) { save(); process.exit(3); } // 応答前に異常終了する
   if (text.includes("HANG") || text.includes("IGNORE")) { memory.pop(); return; }
+  const [, failure] = text.match(/FAIL:(\S+)/) || []; // 実CLIと同じ形（error通知＋失敗したturn/completed）で失敗させる
+  if (failure) {
+    const error = { message: `failed ${failure}`, codexErrorInfo: failure.startsWith("{") ? JSON.parse(failure) : failure };
+    out({ method: "account/rateLimits/updated", params: { rateLimits: { limitId: "codex", primary: { usedPercent: 100, resetsAt: 4102444800 }, secondary: { usedPercent: 40, resetsAt: 4202444800 } } } });
+    out({ method: "account/rateLimits/updated", params: { rateLimits: { limitId: "codex", primary: null, secondary: null } } });
+    out({ method: "error", params: { error: { message: "Reconnecting... 1/5", codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 500 } } }, willRetry: true, threadId: thread.id, turnId } });
+    out({ method: "error", params: { error, willRetry: false, threadId: thread.id, turnId } });
+    return finish(turnId, "failed", { error });
+  }
+  if (text.includes("WORK")) { // 計画・道具の開始・再試行を伝えたまま動き続ける（外から様子を見るため）
+    out({ method: "turn/plan/updated", params: { threadId: thread.id, turnId, plan: [{ step: "調査", status: "completed" }, { step: "修正", status: "inProgress" }, { step: "試験", status: "pending" }] } });
+    out({ method: "item/completed", params: { threadId: thread.id, turnId, item: { type: "agentMessage", id: "w0", text: "調査を終えました" } } });
+    out({ method: "item/started", params: { threadId: thread.id, turnId, item: { type: "commandExecution", id: "w1", command: "/bin/bash -lc 'npm test'", commandActions: [{ type: "unknown", command: "npm test" }] } } });
+    if (text.includes("RETRY")) out({ method: "error", params: { error: { message: "Reconnecting... 1/5", codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } } }, willRetry: true, threadId: thread.id, turnId } });
+    return;
+  }
   const complete = () => {
     if (active?.id !== turnId) return;
     memory.push(...active.steers);

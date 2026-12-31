@@ -6,14 +6,18 @@
 //   capabilities: { nativeContinuation, modelSwitch, effortSwitch, jsonSchema: "native"|"prompt-validated", persistence }
 //   effective:    開始時に実行先が報告した実効値（未報告の値は "unreported" と明示し、検証済みと偽らない）
 //   turn({ turnId, prompt, model, effort, jsonSchema, signal, interruptGraceMs, onEvent }) →
-//     { ok, text, structured?, usage, modelUsed, effective, error?, aborted?, broken? }
+//     { ok, text, structured?, usage, modelUsed, effective, error?, failure?, aborted?, broken? }
+//     ・failure: { kind, retryAt? } 実行先が構造化して報告した失敗の種類（src/failure.mjs）
 //     ・停止を確認してから解決する（解決まで共有枠を返さない）。
 //     ・onEvent({ turnId, type: "turn_started"|"item_completed"|"turn_completed"|"turn_aborted"|"error", ... })
+//       type: "activity" は今していること（tool・done・message・plan・retry。child-control/activity.mjs）。状態は変えない
 //     ・broken: 会話を継続できない理由（取消後に停止せず強制終了した、通信が壊れた等）
 //   close() → 子プロセスの終了を待つ。
 //   以下は対応する実行先だけが持つ（capabilities.sessionのresume・fork・steer・commandsで公開する）:
-//   alive / nativeId / usageBaseline / checkpoint / previousIds: 生存・再開に使う会話ID（未確定はnull）・累計使用量・
+//   alive / pid / nativeId / usageBaseline / checkpoint / previousIds: 生存・再開に使う会話ID（未確定はnull）・累計使用量・
 //     直近の応答の位置（分岐先の resume.at に使う。未観測はundefined）・消去等で離れた旧ID
+//   backgroundTasks / onFollowUp: ターンが終わっても子が背景で続けている作業と、それが終わって子が自発的に返した応答
+//     { turnId（直前のターン）, text, ok, usage } の受取り口
 //   steer({ turnId, text }): 実行中のターンへ追加指示を渡す。受け付けられなければ例外。結果は同じターンにまとめる
 //   command({ name, args, ...turnと同じ }): ハーネスのコマンドを1件実行する。戻り値はturnと同じ
 //   listCommands(): 実行できるコマンドの一覧

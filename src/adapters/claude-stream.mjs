@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { spawnLongLived } from "../proc.mjs";
 import { usageDelta } from "../usage.mjs";
+import { claudeFailure, isoTime } from "../failure.mjs";
 import { awaitTurn, lineReader, cancelledBeforeInput } from "./session.mjs";
 import { sameClaudeModel } from "../providers/claude-models.mjs";
 
@@ -38,6 +39,13 @@ export function withSchemaInstruction(prompt, jsonSchema) {
 export const CLAUDE_DENIED_COMMANDS = Object.freeze(["model", "effort", "fast", "advisor", "config", "settings", "permissions",
   "mcp", "login", "logout", "remote-control", "goal", "loop", "resume", "plugin", "reload-plugins"]);
 
+/** 道具の入力のうち、何をしているかが分かる項目を1つ選ぶ。 */
+export function claudeToolDetail(input) {
+  for (const key of ["command", "file_path", "notebook_path", "path", "pattern", "query", "url", "description", "skill"])
+    if (typeof input?.[key] === "string" && input[key]) return input[key];
+  return "";
+}
+
 /** 使用量のうち加算できる数値だけを足す（途中指示で複数の結果に分かれたターンの合算用）。 */
 function addUsage(a, b) {
   const out = { ...a };
@@ -57,7 +65,14 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
   // 累計が不明な最初の1回は、CLIが前回の結果以降の費用を報告しない限り、費用を出さない（累計を1回分と偽らない）。
   let lastCost = !resume ? 0 : resume.fork ? null : usageBaseline?.costUsd ?? null;
   let checkpoint; // 直近の応答のメッセージID（分岐の位置）。未観測はundefined、消去後はnull
+  let rateLimit = null; // 直近に通知された契約の利用枠の状態
+  // 子が背景で動かしている作業（run_in_background等）。終わるとCLIが自発的に続きのターンを始め、その応答は依頼の結果とは別に届く。
+  let backgroundTasks = [], lastTurnId = null, onFollowUp = null;
   const previousIds = new Set();
+  const followUp = ev => {
+    if (!lastTurnId || (!ev.result && !ev.is_error)) return;
+    onFollowUp?.({ turnId: lastTurnId, text: String(ev.result ?? ""), ok: !ev.is_error, usage: ev.usage || {} });
+  };
   const controls = new Map();
   proc.child.stderr.setEncoding("utf8");
   proc.child.stderr.on("data", d => { stderrTail = (stderrTail + d).slice(-2000); });
@@ -104,6 +119,7 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
     try { ev = JSON.parse(line); } catch { return; }
     if (ev.type === "control_response") { controls.get(ev.response?.request_id)?.(ev.response); return; }
     if (ev.type === "command_lifecycle") { lifecycleSeen = true; consumed(ev.command_uuid, ev.state); return; }
+    if (ev.type === "rate_limit_event") { rateLimit = ev.rate_limit_info || rateLimit; return; }
     if (ev.type === "system" && ev.subtype === "init") {
       init = { model: ev.model ?? null, permissionMode: ev.permissionMode ?? null, sessionId: ev.session_id ?? null };
       observeSession(ev.session_id);
@@ -122,18 +138,33 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
       return;
     }
     if (ev.type === "user" && ev.isReplay && ev.uuid) { replaySeen = true; consumed(ev.uuid); }
-    if (!current) { if (ev.type === "result" && typeof ev.total_cost_usd === "number") lastCost = ev.total_cost_usd; return; } // ターン外の出力は状態へ反映しない
+    if (ev.type === "system" && ev.subtype === "background_tasks_changed") backgroundTasks = (ev.tasks || []).filter(t => t && !t.ambient)
+      .map(t => ({ type: String(t.task_type), description: String(t.description || "").slice(0, 200) }));
+    if (!current) { // ターン外の出力は状態へ反映しない
+      if (ev.type !== "result") return;
+      if (typeof ev.total_cost_usd === "number") lastCost = ev.total_cost_usd;
+      return followUp(ev);
+    }
     const emit = event => current.onEvent?.({ turnId: current.turnId, ...event });
     if (ev.type === "system" && ev.subtype === "status" && ev.compact_result && ev.compact_result !== "success") current.compactError = String(ev.compact_error || ev.compact_result);
     if (ev.type === "system" && ev.subtype === "compact_boundary") current.compacted = ev.compact_metadata || {};
+    if (ev.type === "tool_progress") emit({ type: "activity" });
+    if (ev.type === "system" && ev.subtype === "api_retry") emit({ type: "activity", retry: {
+      reason: ev.usage_limit ? "usage_limit" : claudeFailure({ category: ev.error, status: ev.error_status, terminalReason: "api_error" })?.kind,
+      attempt: ev.attempt, maxAttempts: ev.max_retries, delayMs: ev.retry_delay_ms, resetsAt: isoTime(ev.usage_limit?.resets_at) } });
     const blocks = Array.isArray(ev.message?.content) ? ev.message.content : [];
     for (const block of blocks) {
       if (block.type === "tool_use" && ["Bash", "PowerShell"].includes(block.name)) current.shell.add(block.id);
+      // 子がさらに内部のサブエージェントへ任せた作業は、任せた道具（Task等）の実行中として見える。
+      if (block.type === "tool_use") emit({ type: "activity", ...(!ev.parent_tool_use_id && { tool: { id: block.id, name: block.name, detail: claudeToolDetail(block.input) } }) });
+      if (block.type === "tool_result") emit({ type: "activity", ...(!ev.parent_tool_use_id && { done: block.tool_use_id }) });
+      if (block.type === "text" && ev.type === "assistant" && !ev.parent_tool_use_id && !ev.error) emit({ type: "activity", message: block.text });
       if (block.type === "tool_result" && current.shell.has(block.tool_use_id) && !block.is_error) current.toolUsage.successfulShellCalls++;
     }
     if (ev.type === "assistant") {
       emit({ type: "item_completed", itemType: "assistant" });
       if (ev.uuid && !ev.parent_tool_use_id) checkpoint = ev.uuid;
+      if (!ev.parent_tool_use_id) current.errorCategory = ev.error ?? null;
       const u = ev.message?.usage;
       if (u && !ev.parent_tool_use_id && u.input_tokens + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0) > 0)
         current.usedTokens = u.input_tokens + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
@@ -146,7 +177,7 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
     if (cost !== null) lastCost = cost;
     current.running = false;
     // 送った入力をCLIがまだ読んでいない間の結果は、背景タスクの完了等でCLIが自発的に始めたターンのもの。取り違えない。
-    if (!current.acked && (lifecycleSeen || (replaySeen && !current.isCommand))) return;
+    if (!current.acked && (lifecycleSeen || (replaySeen && !current.isCommand))) return followUp(ev);
     current.toolUsage.shellCalls = current.shell.size;
     const modelUsage = ev.modelUsage || {};
     const usage = { ...(ev.usage || {}), ...(turnCost !== undefined && { total_cost_usd_equivalent: turnCost }), num_turns: ev.num_turns };
@@ -154,20 +185,22 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
     const held = current.held;
     const base = { text: [held?.text, ev.result ?? ""].filter(Boolean).join("\n\n"), structured: ev.structured_output,
       usage: held ? addUsage(held.usage, usage) : usage,
+      ...(backgroundTasks.length && { backgroundTasks }),
       ...(current.usedTokens && { context: { usedTokens: current.usedTokens, windowTokens } }),
       // modelUsageは会話の累計のため、このターンのモデルは照合済みのinit応答から取る。
       modelUsed: init?.model || current.model, modelsObserved: Object.keys(modelUsage) };
     if (current.mismatch) {
       emit({ type: "turn_completed", error: current.mismatch });
-      current.resolve({ ...base, ok: false, error: current.mismatch, broken: current.mismatch });
+      current.settle({ ...base, ok: false, error: current.mismatch, broken: current.mismatch });
     } else if (current.interrupted) {
       emit({ type: "turn_aborted", reason: "interrupted" });
       // 取り消せなかった途中指示が残ると、CLIが勝手に次のターンを始める。その会話のプロセスは続けて使わない。
-      current.resolve({ ...base, ok: false, aborted: true, error: "中断されました",
+      current.settle({ ...base, ok: false, aborted: true, error: "中断されました",
         ...(current.steers.size && { broken: "取消後も途中指示が子に残ったため子プロセスを終了しました" }) });
     } else if (ev.is_error || ev.subtype !== "success") {
       const error = ev.result || ev.errors?.join?.("; ") || ev.subtype || "error";
-      current.finish({ ...base, ok: false, error: String(error) });
+      const failure = claudeFailure({ category: current.errorCategory, status: ev.api_error_status, terminalReason: ev.terminal_reason, rateLimit });
+      current.finish({ ...base, ok: false, error: String(error), ...(failure && { failure }) });
     } else if (current.steers.size) {
       current.held = { ...base, ok: true }; // 未処理の途中指示は続けて実行されるため、その結果まで同じターンとして待つ
     } else current.finish({ ...base, ok: true });
@@ -227,12 +260,14 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
     const ended = new Promise((resolve, reject) => { resolveEnded = resolve; rejectEnded = reject; });
     // 毎ターンのinit応答で実効モデル・権限を照合する（切替後も要求どおりかを確認）。
     current = { turnId, uuid: randomUUID(), model: activeModel, onEvent, isCommand, acked: false, running: false, steers: new Set(), held: null,
-      verified: false, interrupted: false, mismatch: null, compacted: null, compactError: null, usedTokens: 0, shell: new Set(),
+      verified: false, interrupted: false, mismatch: null, compacted: null, compactError: null, errorCategory: null, usedTokens: 0, shell: new Set(),
       toolUsage: { shellCalls: 0, successfulShellCalls: 0 }, resolve: resolveEnded, reject: rejectEnded };
     const state = current;
+    // 結果と同じ読取りに自発的な続きのターンの出力が含まれることがある。確定した時点で、以後の出力をこのターンのものとして扱わない。
+    state.settle = result => { lastTurnId = turnId; if (current === state) current = null; state.resolve(result); };
     state.finish = result => {
       onEvent?.({ turnId, type: "turn_completed", ...(result.error && { error: result.error }) });
-      state.resolve(result);
+      state.settle(result);
     };
     try {
       send({ type: "user", uuid: state.uuid, message: { role: "user", content } });
@@ -273,6 +308,9 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
         permissionMode: init?.permissionMode ?? "unreported", continuation: "native-process", verifiedBy: "system/init" };
     },
     get alive() { return !closed && !dead && proc.alive; },
+    get pid() { return proc.child.pid; },
+    get backgroundTasks() { return [...backgroundTasks]; },
+    set onFollowUp(handler) { onFollowUp = handler; },
     get nativeId() { return nativeId; },
     get previousIds() { return [...previousIds]; },
     get checkpoint() { return checkpoint; },
@@ -317,6 +355,33 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
     close,
   };
   return session;
+}
+
+/** 契約の利用枠を読む（会話もモデル生成も行わない。会話記録も残さない）。 */
+export async function readClaudeLimits({ command = "claude", prefixArgs = [], cwd, env, timeoutMs = 20000 } = {}) {
+  const proc = spawnLongLived({ command, cwd, env, args: [...prefixArgs, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+    "--no-session-persistence", "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: {} })] });
+  let timer, stderrTail = "";
+  proc.child.stderr.setEncoding("utf8");
+  proc.child.stderr.on("data", d => { stderrTail = (stderrTail + d).slice(-300); });
+  try {
+    return await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("claudeが期限内に応答しません")), timeoutMs);
+      proc.exited.then(() => reject(new Error(`claudeが終了しました ${stderrTail.trim()}`)));
+      lineReader(proc.child.stdout, line => {
+        let response;
+        try { response = JSON.parse(line).response; } catch { return; }
+        if (response?.request_id !== "limits") return;
+        if (response.subtype === "success") resolve(response.response);
+        else reject(new Error(response.error || "get_usageに未対応の版です"));
+      });
+      // 直近7日の会話記録の走査（利用傾向の分析）は時間がかかり、ここでは使わない。
+      proc.child.stdin.write(`${JSON.stringify({ type: "control_request", request_id: "limits", request: { subtype: "get_usage", skip_behaviors: true } })}\n`);
+    });
+  } finally {
+    clearTimeout(timer);
+    await proc.stop();
+  }
 }
 
 /** 保存した会話の記録を削除する。CLIに削除コマンドが無いため、記録場所にある完全一致のIDのファイル・フォルダだけを消す。 */

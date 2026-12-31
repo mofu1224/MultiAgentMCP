@@ -8,6 +8,7 @@ import { AgentRegistry } from "./registry.mjs";
 import { Mailboxes } from "./mailbox.mjs";
 import { StatusChannel } from "./watch.mjs";
 import { AgentRuntime, RuntimeShuttingDown } from "./runtime.mjs";
+import { Activity } from "./activity.mjs";
 import { AgentStatus, statusFromEvent } from "./status.mjs";
 import { SessionStore } from "./session-store.mjs";
 import { normalizeUsage, addTokens, describeTokens } from "../usage.mjs";
@@ -78,6 +79,7 @@ export class ChildControl {
     if (job.result) return;
     if (progress.stage === "waiting" && job.status === "accepted") job.status = "queued";
     if (progress.stage === "running" && ["accepted", "queued"].includes(job.status)) job.status = "running";
+    if (progress.stage === "running") job.activity.start(); else job.activity.touch();
     this.#event(job, progress);
   }
   /** アダプター通知。現在のターン以外（遅延通知）は状態にも結果にも反映しない。 */
@@ -85,8 +87,12 @@ export class ChildControl {
     if (!event || event.turnId !== agent.currentTurnId) { agent.droppedLateEvents++; return; }
     const next = statusFromEvent(event);
     if (next) agent.status.set(next);
+    if (event.type === "turn_started") this.#saveRunning(agent);
     const job = this.jobs.get(agent.currentJobId);
-    if (job && !job.result) this.#event(job, { stage: `adapter:${event.type}`, ...(event.itemType && { item: event.itemType }) });
+    if (!job || job.result) return;
+    if (event.type === "activity") return job.activity.apply(event); // 細かい通知で直近のイベントを押し流さない
+    job.activity.touch();
+    this.#event(job, { stage: `adapter:${event.type}`, ...(event.itemType && { item: event.itemType }) });
   }
 
   #mode(req) {
@@ -106,7 +112,7 @@ export class ChildControl {
   #resumable(agent) { return !!agent.persist && !agent.failedSession && !agent.closing; }
   #newAgent({ id = randomUUID(), ...fields }) {
     const agent = { id, history: "", busy: false, executing: false, session: null, reservation: null, committed: false, broken: null,
-      exhausted: false, closing: false, evicting: false, droppedLateEvents: 0, currentTurnId: null, currentJobId: null, persist: false, label: null,
+      exhausted: false, closing: false, evicting: false, droppedLateEvents: 0, currentTurnId: null, currentJobId: null, activeSince: null, persist: false, label: null,
       native: { id: null, forkFrom: null, forkAt: null, checkpoint: null, baseline: null, previousIds: [] }, tokens: null, context: null, turns: 0,
       status: new StatusChannel({ status: AgentStatus.PendingInit }), createdAt: new Date().toISOString(), lastUsedAt: Date.now(), ...fields };
     this.agents.set(agent.id, agent);
@@ -115,9 +121,20 @@ export class ChildControl {
   /** 台帳へ保存する。失敗しても実行結果は失わせず、再開できない恐れを警告として返す。 */
   #save(agent) {
     if (!agent.persist || !this.store) return null;
-    const { provider, model, effort, cwd, permission, label, native, createdAt, turns } = agent;
-    try { this.store.save(agent.id, { provider, model, effort: effort ?? null, cwd, permission, label, native, createdAt, turns }); return null; }
+    const { provider, model, effort, cwd, permission, label, native, createdAt, turns, activeSince } = agent;
+    try { this.store.save(agent.id, { provider, model, effort: effort ?? null, cwd, permission, label, native, createdAt, turns,
+      ...(activeSince && { activeSince, childPid: agent.session?.pid ?? null }) }); return null; }
     catch (error) { return `会話の保存情報を更新できませんでした（サーバー再起動後に再開できない場合があります）: ${error.message}`; }
+  }
+  /**
+   * ターンの開始時点で会話IDと実行中の印を台帳へ残す。長いターンの途中（最初のターンを含む）でサーバーごと落ちても、
+   * 会話を見失わず、途中で切れたターンがあることを再起動後の親へ伝えられるようにする。
+   */
+  #saveRunning(agent) {
+    if (!agent.persist || agent.activeSince || !agent.session?.nativeId) return;
+    agent.activeSince = new Date().toISOString();
+    if (!agent.native.id) { agent.native.id = agent.session.nativeId; agent.native.forkFrom = agent.native.forkAt = null; }
+    this.#save(agent); // 失敗しても実行は続ける（終了時の保存で再び試し、警告を返す）
   }
   /** このサーバーに無い会話を台帳から引き継ぐ。履歴の本文は実行先の会話記録にあり、次の入力時に再開する。 */
   #restore(id) {
@@ -170,7 +187,8 @@ export class ChildControl {
   #idleSessions({ includeQueued = false } = {}) {
     return [...this.agents.values()].filter(a => (a.session || a.failedSession) && a.committed && !a.closing
         && (!a.busy || (includeQueued && !a.executing && this.#resumable(a))))
-      .sort((a, b) => a.busy - b.busy || a.lastUsedAt - b.lastUsedAt);
+      // 背景で作業を続けている子は、止めるとその作業を失うため後回しにする。
+      .sort((a, b) => a.busy - b.busy || !!a.session?.backgroundTasks?.length - !!b.session?.backgroundTasks?.length || a.lastUsedAt - b.lastUsedAt);
   }
   /** 一定時間使われていない常駐プロセスを解放する（定期実行）。 */
   async evictIdle(now = Date.now()) {
@@ -272,7 +290,7 @@ export class ChildControl {
     const membership = this.runtime.admitStart();
     const jobId = randomUUID(), turnId = randomUUID();
     const job = { jobId, conversationId: agent.id, turnId, status: "accepted", createdAt: new Date().toISOString(),
-      sequence: 0, events: [], ctrl: new AbortController(), onProgress, membership, notify, command };
+      sequence: 0, events: [], ctrl: new AbortController(), activity: new Activity(), onProgress, membership, notify, command };
     agent.busy = true;
     agent.currentTurnId = turnId;
     agent.currentJobId = jobId;
@@ -330,6 +348,7 @@ export class ChildControl {
         pending.hold(session);
         execution.signal.throwIfAborted();
         agent.session = pending.disarm();
+        session.onFollowUp = info => this.#followUp(agent, info);
         agent.reservation.commit({ agentId: agent.id, provider: agent.provider, mode: agent.mode, createdAt: agent.createdAt });
         agent.committed = true;
         if (native.id) { job.resumed = true; this.#event(job, { stage: "session-resumed" }); }
@@ -357,6 +376,7 @@ export class ChildControl {
       res = { ok: false, error: error.message, broken: `実行先との通信が失敗しました: ${error.message}` };
     }
     if (res.ok) { agent.model = v.model; agent.effort = v.effort; }
+    agent.activeSince = null;
     this.#recordTurn(agent, res);
     const saveWarning = this.#save(agent);
     if (saveWarning) res = { ...res, warnings: [...(res.warnings || []), saveWarning] };
@@ -366,6 +386,26 @@ export class ChildControl {
       await this.#stopSession(agent, "broken_session");
     }
     return { ...res, proc: { aborted: !!res.aborted, timedOut: !!res.timedOut } };
+  }
+
+  /**
+   * 結果を返した後に、子が背景の作業の完了などで自発的に返した応答。直前のジョブの結果へ足し、もう一度終了通知を積む
+   * （「試験を背景で始めた。終わったら報告する」で終わったターンの、その報告を失わない）。
+   */
+  #followUp(agent, { turnId, text, ok, usage }) {
+    agent.lastUsedAt = Date.now();
+    const tokens = normalizeUsage(usage);
+    if (tokens) agent.tokens = addTokens(agent.tokens, tokens);
+    const job = [...this.jobs.values()].findLast(j => j.turnId === turnId);
+    if (!job) return;
+    job.followUps = [...(job.followUps || []), { at: new Date().toISOString(), ...(!ok && { ok: false }), output: text.slice(0, 100000) }].slice(-20);
+    if (!job.result) return; // 結果の確定と同時に届いた分は、確定時に足す（#finishTurn）
+    job.result.followUps = job.followUps;
+    delete job.result.backgroundTasks;
+    const backgroundTasks = agent.session?.backgroundTasks;
+    if (backgroundTasks?.length) job.result.backgroundTasks = backgroundTasks;
+    this.#event(job, { stage: "follow-up" });
+    try { this.mailboxes.enqueue(ROOT, [{ jobId: job.jobId, conversationId: agent.id, status: job.status, followUp: true }]); } catch { /* 終了処理中 */ }
   }
 
   /** 再開に使う会話ID・累計使用量と、親に見せるトークン・文脈量を更新する。 */
@@ -388,6 +428,7 @@ export class ChildControl {
     if (!result || typeof result !== "object" || typeof result.status !== "string")
       result = { status: "failed", error: "実行結果の形式が不正です", output: "" };
     job.result = { ...result, jobId: job.jobId, conversationId: agent.id, mode: agent.mode, ...(job.resumed && { resumed: true }),
+      ...(job.followUps && { followUps: job.followUps }),
       // 会話の子を失った失敗でも、保存した会話なら同じIDで続けられることを親へ伝える。
       ...(agent.broken && this.#resumable(agent) && { resumable: true }) };
     job.status = result.status;
@@ -458,7 +499,7 @@ export class ChildControl {
     return { jobId, conversationId: job.conversationId, status: job.status,
       ...(agent && { mode: agent.mode, agentStatus: agent.status.value.status }),
       events: job.events.filter(e => e.sequence > after), lastSequence: job.sequence,
-      ...(job.result && { result: job.result }) };
+      ...(job.result ? { result: job.result } : { activity: job.activity.describe() }) };
   }
   list() {
     return [...this.jobs.values()].map(j => ({
@@ -473,6 +514,7 @@ export class ChildControl {
       busy: a.busy, liveSession: !!(a.session || a.failedSession) && a.session?.alive !== false, ...(a.evicted && { evicted: true }),
       // 保存した会話は子が無くても続けられるため、継続不能（broken）ではなく停止中（suspended）と表す。
       ...(a.broken && (this.#resumable(a) ? { suspended: a.broken, resumable: true } : { broken: a.broken })),
+      ...(a.session?.backgroundTasks?.length && { backgroundTasks: a.session.backgroundTasks }),
       turns: a.turns, ...(a.tokens && { tokens: describeTokens(a.tokens) }), ...(a.context && { context: a.context }),
       // 実行先のプロンプトキャッシュは時間で失効するため、最後に使ってからの秒数を示す。
       idleSeconds: a.busy ? 0 : Math.max(0, Math.round((Date.now() - a.lastUsedAt) / 1000)), createdAt: a.createdAt,
@@ -481,7 +523,10 @@ export class ChildControl {
   /** 台帳にあり、このサーバーがまだ開いていない会話（再起動前・別サーバーの会話）。 */
   savedConversations() {
     return (this.store?.list() || []).filter(s => !this.agents.has(s.conversationId))
-      .map(({ native, ...saved }) => ({ ...saved, resumable: !saved.inUse }));
+      // 使用中でないのに実行中の印が残る会話は、ターンの途中でサーバーごと落ちたもの。
+      // 子はサーバーが落ちても、始めたターンを終えるまで動き続けることがある。その間に再開すると同じ会話へ二重に書き込む。
+      .map(({ native, activeSince, childPid, ...saved }) => ({ ...saved, resumable: !saved.inUse,
+        ...(activeSince && !saved.inUse && { interruptedTurn: { startedAt: activeSince, childStillRunning: !!childPid && this.store.coordinator.alive(childPid) } }) }));
   }
 
   // ---- 会話の操作（途中指示・分岐・コマンド一覧） ----
@@ -537,6 +582,16 @@ export class ChildControl {
     throw new Error("子プロセスが動いていないため一覧を取得できません。会話を1ターン実行した後に取得してください");
   }
 
+  /**
+   * 継続の入力で省略した、会話に固定の設定（provider/cwd/権限）を記録から補う。指定された値は通常どおり照合する。
+   * モデル・Effortは毎回の明示を求める規則のため補わない。隔離方式も、省略を緩和とみなして拒否する規則のため補わない。
+   */
+  continueRequest(input) {
+    const known = this.agents.get(input.conversation_id) || this.store?.peek(input.conversation_id);
+    if (!known) return input; // 会話が無い理由は、通常の受付で返す
+    return { provider: known.provider, ...(known.cwd && { cwd: known.cwd }), ...(known.permission && { permission: known.permission }), ...input };
+  }
+
   /** コマンド実行の入力を、会話に記録した設定で補う（省略時だけ。指定された値は通常どおり照合する）。 */
   commandRequest({ command, args, ...input }) {
     const known = input.conversation_id && (this.agents.get(input.conversation_id) || this.store?.peek(input.conversation_id));
@@ -568,18 +623,23 @@ export class ChildControl {
   }
 
   // ---- 待機（原典 multi_agents_v2/wait.rs: min/max補正・受信箱の変化かtimeoutで戻る） ----
-  async waitAny({ job_ids, timeout_ms } = {}, { signal } = {}) {
+  /** wait_for: "any"=どれか1件の終了で戻る（既定）、"all"=対象が全て終わるまで待つ。 */
+  async waitAny({ job_ids, timeout_ms, wait_for = "any" } = {}, { signal, hostLimitMs = Infinity } = {}) {
     const { minMs, defaultMs, maxMs } = this.waitTimeouts;
     if (timeout_ms !== undefined && timeout_ms > maxMs) throw new Error(`timeout_msは${maxMs}以下で指定してください`);
-    const timeout = timeout_ms === undefined ? defaultMs : Math.max(timeout_ms, minMs);
+    // ホストが応答を打ち切る前に戻る（打ち切られると、待った結果が親に届かない）。
+    const timeout = Math.min(hostLimitMs, timeout_ms === undefined ? defaultMs : Math.max(timeout_ms, minMs));
     const ids = job_ids?.length ? job_ids : null;
     ids?.forEach(id => this.require(id));
     const accept = notice => !ids || ids.includes(notice.jobId);
     // 指定ジョブが会話の破棄等で消えた場合も終了扱いにし、期限まで待たない。
-    const ready = () => ids ? ids.some(id => { const job = this.jobs.get(id); return !job || job.result; })
-      : this.mailboxes.hasMail(ROOT, accept);
+    const ended = id => { const job = this.jobs.get(id); return !job || !!job.result; };
     // 指定なしの待機で、終了通知を積むジョブが1件も動いていなければ待っても何も届かない。
-    const nothingPending = () => !ids && ![...this.jobs.values()].some(job => !job.result && job.notify);
+    // 子が背景で続けている作業は、終わると続きの応答が届くため待つ対象に含める。
+    const running = () => [...this.jobs.values()].some(job => !job.result && job.notify);
+    const nothingPending = () => !ids && !running() && ![...this.agents.values()].some(a => a.session?.alive && a.session.backgroundTasks?.length);
+    const ready = () => wait_for === "all" ? (ids ? ids.every(ended) : !running() && this.mailboxes.hasMail(ROOT, accept))
+      : ids ? ids.some(ended) : this.mailboxes.hasMail(ROOT, accept);
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeout);
     const combined = signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal;
@@ -591,11 +651,15 @@ export class ChildControl {
       }
     } finally { clearTimeout(timer); }
     const done = ready();
-    const notices = this.mailboxes.take(ROOT, accept);
+    // 呼出し側が待機をやめた場合、応答は届かない。通知を取り出さず、次の待機で受け取れるよう残す。
+    const notices = signal?.aborted ? [] : this.mailboxes.take(ROOT, accept);
     let message = done ? "待機が完了しました" : idle ? "実行中のバックグラウンドジョブと未読の終了通知がないため、待たずに戻りました" : "待機がタイムアウトしました";
     if (timeout_ms !== undefined && timeout_ms < timeout) message += `（要求timeout ${timeout_ms}msを最小値${timeout}msへ補正）`;
-    return { timedOut: !done, ...(idle && !done && { idle: true }), message, completed: notices,
-      ...(ids && { jobs: ids.map(id => ({ jobId: id, status: this.jobs.get(id)?.status ?? "not_found" })) }) };
+    const background = ids || done ? [] : [...this.agents.values()].filter(a => a.session?.alive && a.session.backgroundTasks?.length)
+      .map(a => ({ conversationId: a.id, backgroundTasks: a.session.backgroundTasks }));
+    return { timedOut: !done, ...(idle && !done && { idle: true }), message, completed: notices, ...(background.length && { background }),
+      ...((ids || (!done && !idle)) && { jobs: (ids || [...this.jobs.values()].filter(j => !j.result && j.notify).map(j => j.jobId))
+        .map(id => ({ jobId: id, status: this.jobs.get(id)?.status ?? "not_found", ...(this.jobs.get(id)?.result === undefined && this.jobs.has(id) && { activity: this.jobs.get(id).activity.describe() }) })) }) };
   }
 
   // ---- 終了 ----
@@ -663,13 +727,39 @@ export class ChildControl {
       history: agent.mode === "native" ? "子プロセス内の会話をプロセス終了で破棄（ディスクへ保存しない設定）" : "メモリ内の履歴を破棄" };
   }
 
-  async run(req, { signal, onProgress, command } = {}) {
+  /**
+   * 同期実行。呼出しの取消は子の取消として扱う。ただし、親のホストが応答待ちの期限切れで打ち切った場合は、
+   * 途中まで進んだ作業を捨てず、バックグラウンドのジョブとして続ける（結果はwait_agents・get_agentで受け取れる）。
+   * detachAfterMs: ホストの期限が分かっている場合に、打ち切られる前にこちらから背景へ移してjobIdを返す。
+   */
+  async run(req, { signal, onProgress, command, detachAfterMs = Infinity } = {}) {
     const job = this.start(req, { onProgress, notify: false, command });
-    const abort = () => this.cancel(job.jobId);
+    const abort = () => {
+      if (/time(d)?[\s_-]*out/i.test(String(signal.reason?.message ?? signal.reason))) this.#detach(job.jobId);
+      else this.cancel(job.jobId);
+    };
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
-    try { return await this.wait(job.jobId); }
-    finally { signal?.removeEventListener("abort", abort); }
+    let timer;
+    const handedOver = new Promise(resolve => {
+      if (detachAfterMs !== Infinity) timer = setTimeout(() => {
+        if (this.jobs.get(job.jobId)?.result) return;
+        this.#detach(job.jobId);
+        const { status, activity } = this.get(job.jobId);
+        resolve({ jobId: job.jobId, conversationId: job.conversationId, status, activity,
+          message: "まだ実行中です。ホストの応答待ちの期限を超えるため背景へ移しました。同じ依頼を送らず、wait_agentsで待ってください" });
+      }, detachAfterMs);
+    });
+    try { return await Promise.race([this.wait(job.jobId), handedOver]); }
+    finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
+  }
+
+  #detach(jobId) {
+    const job = this.jobs.get(jobId);
+    if (!job || job.result) return;
+    job.notify = true; // 終了通知を積み、job_ids省略の待機でも見つかるようにする
+    job.onProgress = undefined; // 進捗の宛先（元の呼出し）はもう無い
+    this.#event(job, { stage: "detached" });
   }
 
   /** 原典 request_shutdown: 新規受付を遮断→実行中を取消→停止確認→全セッション終了→報告。 */
