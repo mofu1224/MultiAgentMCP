@@ -5,8 +5,8 @@ test("ジョブを非同期開始し、会話履歴を次ターンへ渡し、�
   const { AgentManager } = await import("../src/agent-manager.mjs");
   let release, received;
   const runner = {
-    run: async (req, { onProgress }) => {
-      received = req;
+    run: async (req, { onProgress, history }) => {
+      received = { ...req, history };
       onProgress?.({ stage: "running" });
       await new Promise(resolve => { release = resolve; });
       return { runId: "engine-run", status: "succeeded", output: "previous-answer" };
@@ -21,8 +21,8 @@ test("ジョブを非同期開始し、会話履歴を次ターンへ渡し、�
   const result = await manager.wait(first.jobId);
   assert.equal(result.status, "succeeded");
   const second = manager.start({ ...req, task: "second", conversation_id: first.conversationId });
-  assert.match(received.context, /first/);
-  assert.match(received.context, /previous-answer/);
+  assert.match(received.history, /first/);
+  assert.match(received.history, /previous-answer/);
   assert.equal(received.task, "second");
   assert.ok(manager.get(second.jobId).events.some(e => e.stage === "running"));
   release();
@@ -59,23 +59,23 @@ test("履歴上限を超えた会話を無履歴で暗黙継続しない", async
 test("追加入力へ初回の役割・コンテキストも引き継ぐ", async () => {
   const { AgentManager } = await import("../src/agent-manager.mjs");
   let received;
-  const manager = new AgentManager({ run: async req => {
-    received = req;
+  const manager = new AgentManager({ run: async (req, { history }) => {
+    received = { ...req, history };
     return { status: "succeeded", output: "ok" };
   } });
   const first = manager.start({ task: "first", role: "ROLE_MARKER", context: "CONTEXT_MARKER" });
   await manager.wait(first.jobId);
   const second = manager.start({ task: "second", conversation_id: first.conversationId });
   await manager.wait(second.jobId);
-  assert.match(received.context, /ROLE_MARKER/);
-  assert.match(received.context, /CONTEXT_MARKER/);
+  assert.match(received.history, /ROLE_MARKER/);
+  assert.match(received.history, /CONTEXT_MARKER/);
 });
 
 test("実行器が組み立てた添付ファイル込みのプロンプトを会話へ保持する", async () => {
   const { AgentManager } = await import("../src/agent-manager.mjs");
   let received;
-  const manager = new AgentManager({ run: async (req, { onPrepared }) => {
-    received = req;
+  const manager = new AgentManager({ run: async (req, { onPrepared, history }) => {
+    received = { ...req, history };
     onPrepared?.("ACTUAL_FILE_SNAPSHOT");
     return { status: "succeeded", output: "ok" };
   } });
@@ -83,7 +83,7 @@ test("実行器が組み立てた添付ファイル込みのプロンプトを�
   await manager.wait(first.jobId);
   const second = manager.start({ task: "second", conversation_id: first.conversationId });
   await manager.wait(second.jobId);
-  assert.match(received.context, /ACTUAL_FILE_SNAPSHOT/);
+  assert.match(received.history, /ACTUAL_FILE_SNAPSHOT/);
 });
 
 test("brokered会話の継続で隔離指定を落として通常CLIへ緩和しない", async () => {

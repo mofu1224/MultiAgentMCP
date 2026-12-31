@@ -6,6 +6,7 @@ import { loadAllowlist, allowedEntry } from "./allowlist.mjs";
 import Ajv from "ajv";
 import { CONTROL, runRequest, isolationError, effectivePermission } from "./control.mjs";
 import { Coordinator, acquireShared } from "./coordinator.mjs";
+import { normalizeUsage, describeTokens } from "./usage.mjs";
 import { BrokeredAgent, protectedBrokerPaths, assertBrokeredScope } from "./brokered-agent.mjs";
 
 const ENV_DEPTH = "MAMCP_DEPTH", ENV_CHAIN = "MAMCP_CHAIN", ENV_ROOT = "MAMCP_ROOT_ID", ENV_PARENT = "MAMCP_PARENT_RUN";
@@ -59,7 +60,7 @@ export class Runner {
   }
 
   /** 実行前の検証。問題があれば {error} を返す。警告は warnings に積む */
-  async validate(req) {
+  async validate(req, { history } = {}) {
     const P = this.cfg.policy, warnings = [];
     const parsed = runRequest.safeParse(req);
     if (!parsed.success) return { error: `入力が固定スキーマに違反しています: ${parsed.error.message}` };
@@ -158,14 +159,18 @@ export class Runner {
     if (req.files?.length && !P.allowedCwdRoots.length) return { error: "ファイル転送にはallowedCwdRootsの明示設定が必要です" };
 
     const timeoutMs = Math.min(req.timeout_ms || P.defaultTimeoutMs, P.maxTimeoutMs, CONTROL.maxTimeoutMs);
-    const prompt = this.buildPrompt(req, warnings);
+    const prompt = this.buildPrompt(req, warnings, history);
     if (prompt.length > P.maxPromptChars) return { error: `プロンプトが上限 ${P.maxPromptChars} 文字を超えています（${prompt.length}）` };
 
     return { ok: true, provider, model, effort, permission, isolation, cwd, timeoutMs, prompt, promptHash, depth, rootId, warnings, outputValidator };
   }
 
-  buildPrompt(req, warnings) {
-    const parts = [];
+  /**
+   * history（replay会話の過去の依頼と応答）は必ず先頭に置き、その後ろへ新しい依頼を足す。
+   * 前回のプロンプトがそのまま今回の先頭になるため、先頭一致で効く実行先のプロンプトキャッシュを毎ターン崩さない。
+   */
+  buildPrompt(req, warnings, history) {
+    const parts = history ? [history, "# 新しい依頼\nここまでは同じ会話の過去の依頼と応答。以下の新しい依頼だけを実行する。"] : [];
     if (req.role) parts.push(`# 役割\n${req.role}`);
     parts.push(`# タスク\n${req.task}`);
     if (req.context) parts.push(`# 引き継ぎコンテキスト\n${req.context}`);
@@ -190,14 +195,14 @@ export class Runner {
    * execute: 子制御が渡す実行アダプター呼出し。共有枠の取得・再検証の後に呼ばれ、
    * 解決（停止確認）まで枠を解放しない。brokeredは常に既存ブローカーを使い、executeへ渡さない。
    */
-  async run(req, { signal, onProgress, onPrepared, execute } = {}) {
+  async run(req, { signal, onProgress, onPrepared, execute, history, operation } = {}) {
     const runId = randomUUID();
     const cancelled = () => ({ runId, status: "cancelled", error: "実行がキャンセルされました" });
     const reject = v => ({ runId, status: "rejected", error: v.error, ...(v.knownModels && { knownModels: v.knownModels }), ...(v.supportedEfforts && { supportedEfforts: v.supportedEfforts }) });
     let held = false, reserved = false, queueSignal, deadlineSignal, deadline;
     try {
       if (signal?.aborted) return cancelled();
-      const checked = await this.validate(req);
+      const checked = await this.validate(req, { history });
       if (checked.error) return reject(checked);
       // 同じ配置の全MCPプロセスで予算と枠を共有する。
       this.coordinator.reserve(runId);
@@ -213,7 +218,7 @@ export class Runner {
       await acquireShared(this.coordinator, runId, queueSignal);
       queueSignal.throwIfAborted();
       // 待機中の許可取消・一覧取得失敗を無視して起動しない。
-      const v = await this.validate(req);
+      const v = await this.validate(req, { history });
       if (v.error) return reject(v);
       if (signal?.aborted) return cancelled();
       queueSignal.throwIfAborted();
@@ -221,7 +226,8 @@ export class Runner {
       const started = Date.now(), startedAt = new Date(started).toISOString();
       onPrepared?.(v.prompt);
       onProgress?.({ stage: "running" });
-      const base = { runId, rootId: v.rootId, parentRun: null, depth: v.depth, provider: req.provider, modelRequested: v.model, effort: v.effort, permission: v.permission, isolation: v.isolation };
+      const base = { runId, rootId: v.rootId, parentRun: null, depth: v.depth, provider: req.provider, modelRequested: v.model, effort: v.effort, permission: v.permission, isolation: v.isolation,
+        ...(operation && { operation }) };
       this.log.append({ ...base, phase: "start", startedAt });
       this.active.set(runId, { ...base, startedAt });
       const timedSignal = deadlineSignal;
@@ -238,7 +244,7 @@ export class Runner {
             signal: executionSignal, onProgress,
             charge: () => this.coordinator.charge(),
             revalidate: async () => {
-              const check = await this.validate(req);
+              const check = await this.validate(req, { history });
               if (check.error) throw new Error(check.error);
             },
           });
@@ -264,6 +270,8 @@ export class Runner {
         effort: v.effort, permission: v.permission, depth: v.depth,
         durationMs: Date.now() - started, output: res.text ?? "",
         ...(structured !== undefined && { structured }), usage: res.usage || {},
+        ...(normalizeUsage(res.usage) && { tokens: describeTokens(normalizeUsage(res.usage)) }),
+        ...(res.context && { context: res.context }),
         toolUsage: res.toolUsage || {},
         ...(res.isolationEvidence && { isolationEvidence: res.isolationEvidence }),
         ...(res.brokerSteps && { brokerSteps: res.brokerSteps }),

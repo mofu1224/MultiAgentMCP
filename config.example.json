@@ -14,6 +14,7 @@
     "defaultPermission": "full-access",
     "maxLiveSessions": 6,
     "maxRetainedJobs": 100,
+    "persistConversations": false,
     "waitTimeouts": { "minMs": 100, "defaultMs": 30000, "maxMs": 300000 },
     "allowedCwdRoots": []
   }

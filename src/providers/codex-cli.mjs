@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { runProcess, resolveCommand, removeTempDir } from "../proc.mjs";
 import { opencodeInference } from "../inference-only.mjs";
-import { openCodexSession } from "../adapters/codex-app-server.mjs";
+import { openCodexSession, deleteCodexThreads, CODEX_COMMANDS } from "../adapters/codex-app-server.mjs";
 import { FEATURES } from "../platform.mjs";
 
 const SANDBOX = { "read-only": "read-only", "workspace-write": "workspace-write" };
@@ -49,10 +49,12 @@ export default function create(id, cfg = {}) {
     capabilities: { tools: true, fileAccess: true, executionControl: "provider-native", brokered: FEATURES.brokered,
       inferenceBackend: "opencode-generate", jsonSchema: true, permissions: ["full-access", ...Object.keys(SANDBOX)],
       session: { adapter: "codex app-server", permissions: ["full-access"], nativeContinuation: true,
-        modelSwitch: true, effortSwitch: true, persistence: "ephemeral" } },
+        modelSwitch: true, effortSwitch: true, persistence: "ephemeral（persist指定時だけ保存）",
+        resume: true, fork: true, steer: true, commands: CODEX_COMMANDS.map(c => c.name) } },
     infer: opencodeInference,
     // full-access会話の継続用セッション。制限権限は下のrun（codex exec＋標準sandbox。WindowsはMXC）を維持する。
     openSession: opts => openCodexSession({ command, ...opts }),
+    deleteSaved: opts => deleteCodexThreads({ command, ...opts }),
 
     async available() {
       return resolveCommand(command) ? { ok: true } : { ok: false, reason: `${command} が PATH にありません` };

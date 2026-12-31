@@ -92,19 +92,31 @@ Use the actual installation path. Registration must be refreshed if the installa
 4. Wait using `wait_agents` with `job_ids`, then retrieve the final result with `get_agent`.
 5. Verify artifacts and tests, then call `close_conversation`.
 
-Native full-access conversations use one persistent CLI process per conversation and send only new input on continuation. Restricted and brokered conversations explicitly replay in-memory history. Conversations do not survive server restarts. Idle processes may be evicted.
+Native full-access conversations use one persistent CLI process per conversation and send only new input on continuation. Restricted and brokered conversations explicitly replay in-memory history. Idle processes may be evicted. Conversations survive a child crash, an eviction, or a server restart only when started with `persist: true` (see below).
 
 | Tools | Purpose |
 |---|---|
 | `list_providers`, `list_models`, `get_policy` | Capabilities, approved models, effective policy |
 | `start_agent`, `get_agent`, `list_agents`, `wait_agents` | Background jobs and final results |
 | `send_agent_message`, `cancel_agent`, `close_conversation` | Continue, cancel, and close |
+| `steer_agent` | Add instructions to a running turn without interrupting it |
+| `fork_conversation` | Branch a conversation at its current point |
+| `list_agent_commands`, `run_agent_command` | Run the child harness's own commands (compact, review, context, skills, ...) |
 | `run_agent`, `run_agents_parallel` | Synchronous execution |
 | `run_brokered_agent` | Windows-only brokered delegation |
 | `sandbox_status`, `run_isolated_code` | Platform-dependent isolated JavaScript |
 | `get_run`, `usage_summary` | Local execution metadata |
 
 Results omit progress and execution details by default. Use `include_events: true` on `get_agent` for diagnostics, and `include_details: true` for execution metadata. Parallel calls return a result or error per input, preserving other results when one submission fails.
+
+### Saved conversations, steering, commands, and cache
+
+- **Saving is opt-in.** `persist: true` on `start_agent`/`run_agent` keeps the conversation in the CLI's own history (full-access Codex and Claude only). Send the next message to the same `conversation_id` to resume it; a failed turn is never re-run automatically. After a restart, find it under `savedConversations` in `list_agents` by its `label`. The local ledger stores IDs, model, working directory, and label, never prompts or responses. Set `policy.persistConversations: true` to make saving the default.
+- **Forks** start from the point where `fork_conversation` was called, even if the source moves on. `fork_session_id` branches from a session you used directly in the CLI, leaving the original unchanged.
+- **Closing** keeps a saved conversation. `delete_saved: true` also deletes the CLI's history for it.
+- **Commands** that change the model, effort, settings, permissions, MCP servers, or authentication are rejected because they would bypass the allowlist and fixed controls.
+- **Cache**: `list_agents` and `usage_summary` report `cacheHitRate`, or `null` when the CLI does not report it. Forking one prepared conversation reuses its cached prefix better than starting separate ones.
+- agy supports none of these operations here; they are rejected rather than emulated.
 
 ## Configuration and updates
 
@@ -139,6 +151,7 @@ Source cloning is the only installation path. There are no separate distribution
 npm test                  # Offline tests, including mock MCP/CLI integration
 npm run check:release     # Syntax, lock, Git source boundaries, licenses, local links
 npm run test:smoke        # Optional: real CLI model discovery, no generation
+npm run test:cli          # Optional: real Codex/Claude CLIs against a local mock API, no login or usage
 ```
 
 Real-model tests are separate, consume service usage, and are not run in CI (for agy: `node test/full-access-live.mjs agy <model> -` and `node test/agy-live.mjs <model>`). Passing automated tests does not guarantee live-model availability or compatibility with future CLI versions. Platform restrictions are documented in the Japanese README.

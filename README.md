@@ -90,7 +90,10 @@ cd MultiAgentMCP
 | `start_agent` / `get_agent` / `list_agents` | 非同期開始・進捗・結果取得（`list_agents` は会話・常駐セッションも返す） |
 | `wait_agents` | 指定ジョブ（省略時は未読の非同期完了通知）の終了待ち。timeoutは最小値未満を補正、最大値超過は拒否。指定なしで実行中のバックグラウンドジョブも未読通知も無ければ待たずに `idle: true` で戻る |
 | `send_agent_message` | 完了した会話へ追加入力。毎回モデル・Effort・権限を再検証 |
-| `cancel_agent` / `close_conversation` | 取消要求（停止確認まで枠を保持）／会話の終了（native会話は子プロセス終了を待つ） |
+| `steer_agent` | 実行中の子へ、中断せずに追加の指示を渡す（Codex・Claudeのfull-access会話） |
+| `fork_conversation` | 会話をその時点で分岐する（生成なし。native会話は `persist: true` のものだけ） |
+| `list_agent_commands` / `run_agent_command` | 子のハーネスのコマンド一覧／実行（圧縮・レビュー・文脈量・スキル等） |
+| `cancel_agent` / `close_conversation` | 取消要求（停止確認まで枠を保持）／会話の終了（native会話は子プロセス終了を待つ。保存した会話は残り、`delete_saved: true` で会話記録ごと消す） |
 | `sandbox_status` / `run_isolated_code` | 隔離環境の準備確認／使い捨てJavaScript実行 |
 | `get_run` / `usage_summary` | 実行記録・モデル別使用量（`data/runs.jsonl`。4MBを超えると新しい側の半分だけ残す） |
 | `get_policy` | 現在のポリシーと呼び出し連鎖の状態 |
@@ -122,13 +125,33 @@ cd MultiAgentMCP
 - 成功した構造化出力は既定で `structured` のみ返し、同じ内容を `output` に二重掲載しない。非構造化出力は `output`。失敗時は生出力・エラー・警告を保持し、最終本文は切り詰めない。詳細指定では従来の完全な結果を返す。
 - 出力形式未指定時だけ、結論・成果物・検証結果・未確認事項または阻害要因を簡潔に報告し、途中の実況・試行履歴を省く指示を子へ追加する。`output_instructions` / `json_schema` 指定時はそれを優先する。これは報告指示であり、内容の正しさを保証する検証ではない。
 - 結果の `conversationId` を次の `send_agent_message` / `run_agent` の `conversation_id` に渡す。モデル・Effort・cwdは次ターンでも明示する。同一会話でprovider/cwd/権限/隔離方式を変更したり同時ターンを開始したりはできない。
-- **native会話**（full-access）: 会話ごとに常駐する子プロセス（Codex app-server / Claude stream-json）へ新しい入力だけを送る。履歴は子プロセス内にだけあり、Codexは `ephemeral=true`、Claudeは `--no-session-persistence` でディスクへ会話を保存しない（実機で `~/.codex/sessions`・`~/.claude/projects` に新規ファイルが増えないことを確認）。Codexは会話中のモデル/Effort変更に対応。Claudeはモデル変更に対応（制御要求 `set_model`、切替後のinit応答で照合）し、Effort変更は未対応（新しい会話が必要）。agyはモデル変更に未対応で、実行中ターンの中断要求が無いため取消時は子プロセスを終了し、その会話は継続不能になる。常駐数は `policy.maxLiveSessions`（既定6）。親が閉じ忘れても止まらないよう、上限に達したときは最も長く使われていない待機中の会話の子プロセスを解放して新しい会話を受け付け、`policy.liveSessionIdleMs`（既定30分）使われていない子プロセスも解放する（全て実行中なら上限エラー）。解放された会話は `evicted` と表示され、継続要求には理由付きで拒否する。保持ジョブ（`policy.maxRetainedJobs`、既定100）も終わったものから古い順に捨て、受付を止めない。開始時に実効モデル・権限を実行先の応答と照合し、不一致なら開始しない。中断に従わない子は強制終了し、その会話だけ継続不能にする（通常経路へ自動切替しない）。
+- **native会話**（full-access）: 会話ごとに常駐する子プロセス（Codex app-server / Claude stream-json）へ新しい入力だけを送る。履歴は子プロセス内にだけあり、Codexは `ephemeral=true`、Claudeは `--no-session-persistence` でディスクへ会話を保存しない（実機で `~/.codex/sessions`・`~/.claude/projects` に新規ファイルが増えないことを確認）。Codexは会話中のモデル/Effort変更に対応。Claudeもモデル変更（制御要求 `set_model`、切替後のinit応答で照合）とEffort変更（`apply_flag_settings`、`get_settings` で照合。反映されない版では会話を保ったまま失敗を返す）に対応。agyはモデル変更に未対応で、実行中ターンの中断要求が無いため取消時は子プロセスを終了し、その会話は継続不能になる。常駐数は `policy.maxLiveSessions`（既定6）。親が閉じ忘れても止まらないよう、上限に達したときは最も長く使われていない待機中の会話の子プロセスを解放して新しい会話を受け付け、`policy.liveSessionIdleMs`（既定30分）使われていない子プロセスも解放する（全て実行中なら上限エラー）。解放された会話は `evicted` と表示され、継続要求には理由付きで拒否する。保持ジョブ（`policy.maxRetainedJobs`、既定100）も終わったものから古い順に捨て、受付を止めない。開始時に実効モデル・権限を実行先の応答と照合し、不一致なら開始しない。中断に従わない子は強制終了し、その会話だけ継続不能にする（通常経路へ自動切替しない）。
 - **replay会話**（制限権限・brokered）: 過去の実行プロンプト・添付スナップショット・応答をメモリから明示的に再送する。上限超過時は黙って履歴を切らず、新しい会話を要求する。
-- どちらもサーバー再起動後の復元はしない。
+- サーバー再起動後に続けられるのは、次の節の `persist: true` で保存した会話だけ。
 - 同期実行は `notify_progress: true` とクライアントのprogress tokenが揃う場合だけMCP進捗通知を送る。非同期開始では通知しない。進捗はメタデータであり、思考本文の配信ではない。
 - 取消は要求受付と終了を区別し、`get_agent` / `wait_agents` で確定状態を確認する。共有枠は停止確認後に返す。完了会話は `close_conversation` で閉じる。メモリ保持は最大100ジョブ（`policy.maxRetainedJobs`、超えたら終わったものから古い順に破棄）。
 - ジョブ状態: `accepted → queued → running → (cancelling) → succeeded / failed / cancelled / timeout`、検証拒否は `rejected`。子の状態（`agentStatus`）はCodex由来の `pending_init / running / interrupted / completed / errored / shutdown`。
 - 利用ルールは `PARENT_GUIDE.md` をMCP初期化のinstructionsとしてホストへ自動提供する。
+
+### 会話の保存・再開・分岐
+
+- 既定では会話をディスクに残さない。`start_agent` / `run_agent` に `persist: true` を付けた会話だけ、実行先CLI自身の会話記録（Codexの `sessions`、Claude Codeの `projects`）へ残す。full-accessのCodex・Claude専用で、agy・制限権限・brokeredでは指定を拒否する。毎回指定したくない場合は `config.json` の `policy.persistConversations: true` で既定を変えられる。
+- 保存した会話は、子の異常終了・常駐上限や未使用による自動解放・サーバーの再起動の後も、同じ `conversation_id` に次の入力を送るだけで続く（結果に `resumed: true`）。失敗したターンは自動で再実行しない。続けられる失敗には `resumable: true` が付く。
+- 台帳（`data/control.sqlite`）には会話ID・実行先の会話ID・モデル・作業場所・`label`・時刻だけを残し、依頼と応答の本文は残さない。再起動後は `list_agents` の `savedConversations` を `label` で見分ける。同じ会話を同時に使えるのは1つのサーバーだけで、使用中のサーバーが終了すると引き継げる。
+- `fork_conversation` は会話をその時点で分岐する。元の会話がその後に進んでも、分岐先は分岐した位置から始まる。`fork_session_id` に実行先CLIの会話IDを渡すと、利用者がCLIで使っていた会話からも分岐できる（元の会話は変わらない）。
+- `close_conversation` は保存した会話の子プロセスだけを閉じる。`delete_saved: true` で台帳と実行先の会話記録を消す（Codexは公式の `thread/delete`、Claudeは完全一致の会話IDのファイル）。Codexは分岐先が残る会話を消せないため、分岐先から消す。
+
+### 途中指示とハーネスのコマンド
+
+- `steer_agent` は実行中のターンに指示を足す（Codexは `turn/steer`、Claudeは入力の割込み）。Claudeでは、ツール実行の合間なら同じ応答に、応答の生成中なら直後の応答に反映し、どちらも同じジョブの結果にまとめる。
+- `run_agent_command` の `command` には、`list_agent_commands` が返す名前を渡す。Codexは `compact`・`review`・`shell`・`skills`・`skill`・`status`・`limits`、Claudeはその会話で使えるスラッシュコマンドとスキル（`compact`・`context`・`usage`・`clear`・`code-review` 等）。許可リスト・共有枠・期限・取消・実行記録は通常の実行と同じ。
+- モデル・Effort・設定・権限・MCP・認証を変えるコマンドと、1回の結果で終わらない `goal`・`loop` は、許可リストと固定制御を迂回するため拒否する。モデル・Effortの変更は `send_agent_message` の引数で行う。スキルや自作コマンド自体が別モデルを指定する場合までは防げないため、`modelsObserved` で確認する。
+
+### プロンプトキャッシュの利用
+
+- native会話は同じ子プロセス・同じ会話を使い続けるため、実行先のキャッシュがそのまま効く。同じ前提から複数の作業を始める場合は、別々に開始せず1つの会話から分岐すると共通部分を再利用できる。
+- replay会話は、過去の依頼と応答を先頭に置いて新しい依頼を後ろに足す。前回のプロンプトがそのまま先頭になり、先頭一致で効く実行先（OpenAI系）のキャッシュを崩さない。Claudeのreplayは1つの入力として送るため、会話部分には効かない場合がある。
+- `list_agents` は会話ごとの累計トークン・`cacheHitRate`（入力のうちキャッシュから読めた割合）・文脈量・最後に使ってからの秒数、`usage_summary` はモデル別の割合を返す。実行先が報告しない場合は0ではなく `null`。
 
 この返却方針は親のコンテキスト消費と途中仮説の混入を抑える。子自身の推論・ツール実行のトークン消費は残り、総トークン削減やハルシネーションの完全防止を保証しない。旧クライアントでメタデータやイベントが必要な場合は上記フラグを追加する。導入後はホストを再接続してツール定義とinstructionsを更新する。
 
@@ -247,6 +270,7 @@ codex mcp add multi-agent -- node "$PWD/src/server.mjs"
 MXC境界の実機試験（モデル生成なし）: `node test/mxc-live.mjs`。
 実モデルによる侵害・予算迂回試験: `node test/brokered-live.mjs <provider> <許可済みmodel> <effort>`。
 full-access-liveの第4引数に許可済みの別モデルを渡すと、同じ会話のまま切り替えて文脈が残ることも確認する。
+実物のCodex・Claude Code CLIを手元の模擬APIにつなぐ通し試験（ログイン・利用枠・外部通信なし。設定と認証は一時フォルダに置き換える）: `npm run test:cli`。保存・再開・分岐・途中指示・コマンド・モデル/Effort変更・取消を、CLIを更新した後に確認できる。
 agyはEffortを指定しないため `node test/full-access-live.mjs agy <model> -` とし、read-onlyの拒否・構造化出力・replay継続・会話記録の削除は `node test/agy-live.mjs <許可済みmodel>` で確認する。
 
 ## macOS・Linux
@@ -262,13 +286,13 @@ OS別の可否は `src/platform.mjs` で一元判定する。Windows MXCに依�
 | brokered（`run_brokered_agent`・`isolation`） | ○ | ×（ツール・入力項目なし） |
 | `run_isolated_code`・`sandbox_status` | ○（MXC） | config で `sandbox.backend: "docker"` を明示した場合のみ |
 
-- 公開ツールはWindows 17件、macOS・Linuxは既定で14件（Dockerを明示設定すると隔離実行の2件が加わる）。
+- 公開ツールはWindows 21件、macOS・Linuxは既定で18件（Dockerを明示設定すると隔離実行の2件が加わる）。
 - 起動ファイルはWindowsの `*.cmd` に対し、macOSは同名の `*.command`（Finderでダブルクリック）。端末ごとの許可リストは通常独立している。
 - SSH経由のシェルではmacOSのログインキーチェーンが使えず、Claude Codeが未ログインに見える。MCPホスト（GUIで起動したCodex/Claude Code/OpenCode）からは通常どおり使える。SSHから試験する場合はGUIセッションのLaunchAgentとして実行する。
 
 ## プロバイダー追加
 
-`src/providers/<type>.mjs` に `export default (id, cfg) => ({ id, type, description, capabilities, available(), listModels(), run() })` を置き、`config.json` の `providers` に `{ "type": "<type>" }` を追加する。本体の変更は不要。full-accessのnative継続に対応する場合は `openSession()`（契約は `src/adapters/session.mjs`）を実装する。未実装の実行先はreplay継続になる。
+`src/providers/<type>.mjs` に `export default (id, cfg) => ({ id, type, description, capabilities, available(), listModels(), run() })` を置き、`config.json` の `providers` に `{ "type": "<type>" }` を追加する。本体の変更は不要。full-accessのnative継続に対応する場合は `openSession()`（契約は `src/adapters/session.mjs`）を実装する。保存・途中指示・コマンドに対応する場合は `capabilities.session` の `resume` / `steer` / `commands` で公開する。未実装の実行先はreplay継続になる。
 
 ## ライセンス
 

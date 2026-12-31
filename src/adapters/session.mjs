@@ -1,6 +1,7 @@
 // 実行アダプター契約（共通の子制御 → 各実行先）。
 //
-// provider.openSession({ model, effort, cwd, permission, env, signal }) → Session
+// provider.openSession({ model, effort, cwd, permission, env, signal, persist?, resume?, usageBaseline? }) → Session
+//   persist: 会話を実行先自身の会話記録へ残す（既定は残さない）。resume: { id, fork, at } で保存済みの会話を再開・分岐する。
 // Session:
 //   capabilities: { nativeContinuation, modelSwitch, effortSwitch, jsonSchema: "native"|"prompt-validated", persistence }
 //   effective:    開始時に実行先が報告した実効値（未報告の値は "unreported" と明示し、検証済みと偽らない）
@@ -10,6 +11,12 @@
 //     ・onEvent({ turnId, type: "turn_started"|"item_completed"|"turn_completed"|"turn_aborted"|"error", ... })
 //     ・broken: 会話を継続できない理由（取消後に停止せず強制終了した、通信が壊れた等）
 //   close() → 子プロセスの終了を待つ。
+//   以下は対応する実行先だけが持つ（capabilities.sessionのresume・fork・steer・commandsで公開する）:
+//   alive / nativeId / usageBaseline / checkpoint / previousIds: 生存・再開に使う会話ID（未確定はnull）・累計使用量・
+//     直近の応答の位置（分岐先の resume.at に使う。未観測はundefined）・消去等で離れた旧ID
+//   steer({ turnId, text }): 実行中のターンへ追加指示を渡す。受け付けられなければ例外。結果は同じターンにまとめる
+//   command({ name, args, ...turnと同じ }): ハーネスのコマンドを1件実行する。戻り値はturnと同じ
+//   listCommands(): 実行できるコマンドの一覧
 //
 // 実行先固有のCLI/APIはアダプター内に閉じ込め、子制御はモデル推論・認証・ツールに結合しない。
 

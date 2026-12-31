@@ -1,0 +1,165 @@
+// 実物のCodex / Claude Code CLIを、手元の模擬APIにつないで行う通し試験。ログイン・利用枠・外部通信を使わない。
+// 使い方: node test/cli-offline.mjs [codex|claude ...]（省略時は導入済みのもの）
+// ホーム・設定・認証は一時フォルダと偽のキーに置き換えるため、利用者の設定・会話記録には触れない。
+// 確認できるのはCLIの操作と本MCPの組合せまで。実モデルの応答・実際のキャッシュの効きは確認できない。
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, existsSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { resolveCommand, runProcess } from "../src/proc.mjs";
+import { startMockApi } from "./fixtures/mock-model-api.mjs";
+
+const wanted = process.argv.slice(2);
+const providers = (wanted.length ? wanted : ["codex", "claude"]).filter(name => {
+  if (!["codex", "claude"].includes(name)) throw new Error(`未対応: ${name}`);
+  if (resolveCommand(name)) return true;
+  if (wanted.length) throw new Error(`${name} が PATH にありません`);
+  console.log(`- ${name}: 未導入のため省略`);
+  return false;
+});
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function until(fn, label, ms = 15000) {
+  const end = Date.now() + ms;
+  for (;;) { const value = await fn(); if (value) return value; if (Date.now() > end) throw new Error(`${label}を満たしません`); await wait(50); }
+}
+const step = text => console.log(`  ok ${text}`);
+
+async function check(provider, api) {
+  // Codexは一時フォルダ（/tmp）をCODEX_HOMEとして警告するため、ホーム直下の一時フォルダを使う。
+  const dir = mkdtempSync(path.join(homedir(), ".mamcp-offline-"));
+  const home = path.join(dir, "home"), cwd = path.join(dir, "work"), config = path.join(dir, "config.json"), allow = path.join(dir, "allow.json");
+  const codexHome = path.join(home, ".codex"), claudeHome = path.join(home, ".claude");
+  for (const d of [cwd, codexHome, claudeHome]) mkdirSync(d, { recursive: true });
+  writeFileSync(path.join(codexHome, "config.toml"), `model_provider = "mock"\n[model_providers.mock]\nname = "mock"\nbase_url = "${api.url}/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n`);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(ANTHROPIC|CLAUDE|OPENAI|CODEX|MAMCP|AWS|GOOGLE)/i.test(k)));
+  Object.assign(env, { HOME: home, USERPROFILE: home, CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claudeHome,
+    ANTHROPIC_API_KEY: "offline-test", ANTHROPIC_BASE_URL: api.url, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", IS_SANDBOX: "1",
+    MAMCP_CONFIG: config, MAMCP_ALLOWLIST: allow, NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" });
+  writeFileSync(config, JSON.stringify({ providers: Object.fromEntries(["codex", "claude", "agy"].filter(p => p !== provider).map(p => [p, { enabled: false }])), dataDir: path.join(dir, "data") }));
+  const connect = async () => {
+    const client = new Client({ name: "cli-offline", version: "1" });
+    const transport = new StdioClientTransport({ command: process.execPath, args: [path.resolve(import.meta.dirname, "../src/server.mjs")], env, cwd });
+    await client.connect(transport);
+    return { client, pid: transport.pid, call: async (name, args = {}) => {
+      const r = await client.callTool({ name, arguments: args }, undefined, { timeout: 60000 });
+      return r.isError ? { error: r.content[0].text } : JSON.parse(r.content[0].text);
+    } };
+  };
+  let mcp;
+  try {
+    const version = (await runProcess({ command: provider, args: ["--version"], env, timeoutMs: 20000 })).stdout.trim();
+    console.log(`${provider}（${version}）`);
+    writeFileSync(allow, JSON.stringify({ providers: {} }));
+    mcp = await connect();
+    const listed = (await mcp.call("list_models", { provider, include_disallowed: true }))[provider];
+    assert.ok(listed.models.length, listed.error || "モデル一覧が空");
+    const model = listed.models.find(m => m.efforts?.includes("low") && m.efforts.includes("high"));
+    const other = listed.models.find(m => m.id !== model.id && m.efforts?.includes("low"));
+    writeFileSync(allow, JSON.stringify({ providers: { [provider]: { models: Object.fromEntries([model, other].filter(Boolean).map(m => [m.id, { efforts: "*" }])) } } }));
+    const base = { provider, model: model.id, effort: "low", cwd };
+    const run = async (task, extra = {}) => {
+      const r = await mcp.call("run_agent", { ...base, task, include_details: true, ...extra });
+      assert.equal(r.status, "succeeded", `${task}: ${r.error}`);
+      return r;
+    };
+    const marks = r => r.output.match(/MARKS:([M\d,]*)/g).at(-1).slice(6);
+
+    const first = await run("M1", { persist: true, label: "offline" });
+    const id = first.conversationId, conversation = { conversation_id: id };
+    const second = await run("M2", conversation);
+    assert.equal(marks(second), "M1,M2");
+    assert.ok(second.tokens.cacheHitRate > 0);
+    assert.ok(second.tokens.inputTokens < 2 * first.tokens.inputTokens + 5000, "使用量は累計ではなくこのターンの分");
+    step(`継続と使用量（キャッシュの割合 ${second.tokens.cacheHitRate}）`);
+
+    const slow = await mcp.call("start_agent", { ...base, ...conversation, task: "M3 SLOW" });
+    await until(() => api.requests.at(-1)?.latest.includes("M3"), "M3の生成開始");
+    assert.equal((await mcp.call("steer_agent", { job_id: slow.jobId, message: "M4" })).steered, true);
+    await mcp.call("wait_agents", { job_ids: [slow.jobId], timeout_ms: 20000 });
+    const steered = (await mcp.call("get_agent", { job_id: slow.jobId })).result;
+    assert.equal(marks(steered), "M1,M2,M3,M4", steered.error);
+    step("実行中の途中指示");
+
+    const hang = await mcp.call("start_agent", { ...base, ...conversation, task: "M5 HANG" });
+    await until(() => api.requests.at(-1)?.latest.includes("HANG"), "HANGの生成開始");
+    await mcp.call("cancel_agent", { job_id: hang.jobId });
+    await mcp.call("wait_agents", { job_ids: [hang.jobId], timeout_ms: 20000 });
+    assert.equal((await mcp.call("get_agent", { job_id: hang.jobId })).status, "cancelled");
+    assert.match(marks(await run("M6", conversation)), /M1,M2,M3,M4,.*M6/);
+    step("取消した後の継続");
+
+    await run("M7", { ...conversation, effort: "high" });
+    assert.equal(api.requests.at(-1).effort, "high");
+    if (other) { await run("M8", { ...conversation, model: other.id }); assert.equal(api.requests.at(-1).model.replace(/\[.*/, ""), other.id.replace(/\[.*/, "")); }
+    await run("M9", conversation);
+    assert.equal(api.requests.at(-1).effort, "low");
+    step(`会話中のEffort${other ? "・モデル" : ""}変更`);
+
+    // サーバーの強制終了 → 作り直したサーバーから再開
+    process.kill(mcp.pid, "SIGKILL");
+    await mcp.client.close().catch(() => {});
+    mcp = await connect();
+    await until(async () => (await mcp.call("list_agents")).savedConversations[0]?.resumable, "保存した会話の引き継ぎ");
+    const resumed = await run("M10", conversation);
+    assert.equal(resumed.resumed, true);
+    assert.match(marks(resumed), /^M1,M2,M3,M4,.*M9,M10$/);
+    step("サーバー強制終了後の再開");
+
+    // 分岐: 元の会話が先に進んでも、分岐した時点の履歴から始まる
+    const fork = await mcp.call("fork_conversation", { conversation_id: id });
+    assert.match(marks(await run("M11", conversation)), /M10,M11$/);
+    assert.match(marks(await run("M12", { conversation_id: fork.conversationId })), /M10,M12$/);
+    assert.match(marks(await run("M13", { conversation_id: fork.conversationId })), /M12,M13$/);
+    step("分岐と、元の会話からの独立");
+
+    const command = async (name, args) => {
+      const r = await mcp.call("run_agent_command", { ...conversation, command: name, ...(args && { args }) });
+      assert.equal(r.status, "succeeded", `${name}: ${r.error}`);
+      return r;
+    };
+    const names = (await mcp.call("list_agent_commands", conversation)).commands.map(c => c.name);
+    assert.ok(names.includes("compact") && !names.includes("model"));
+    assert.match((await command("compact")).output, /圧縮しました/);
+    assert.match(marks(await run("M14", conversation)), /M14$/);
+    if (provider === "codex") {
+      assert.match((await command("shell", "echo offline-shell")).output, /offline-shell/);
+      assert.match((await mcp.call("run_agent_command", { ...conversation, command: "shell", args: "exit 3" })).error, /終了コード3/);
+      assert.ok(JSON.parse((await command("skills")).output).length >= 0);
+      assert.equal(JSON.parse((await command("status")).output).status, "idle");
+      assert.match((await command("review", "M15 を確認")).output, /MARKS:/);
+      const afterReview = await mcp.call("fork_conversation", { conversation_id: id });
+      assert.match(marks(await run("M16", { conversation_id: afterReview.conversationId })), /M16$/);
+    } else {
+      assert.match((await command("context")).output, /Context/i);
+      assert.match((await mcp.call("run_agent_command", { ...conversation, command: "model", args: "x" })).error, /実行できません/);
+      assert.equal((await command("clear")).status, "succeeded");
+      assert.equal(marks(await run("M15", conversation)), "M15");
+    }
+    step(`ハーネスのコマンド（一覧${names.length}件）`);
+
+    const records = () => readdirSync(home, { recursive: true }).filter(f => /\.jsonl(\.zst)?$/.test(f) && /sessions|projects/.test(f)).length;
+    const plain = records();
+    const ephemeral = await run("M20");
+    assert.equal(records(), plain, "persist未指定の会話はディスクに残らない");
+    await mcp.call("close_conversation", { conversation_id: ephemeral.conversationId });
+    const kept = [];
+    for (const c of (await mcp.call("list_agents")).conversations.reverse()) { // 分岐先から順に消す
+      const closed = await mcp.call("close_conversation", { conversation_id: c.conversationId, delete_saved: true });
+      if (closed.saved) kept.push(...closed.warnings);
+    }
+    if (kept.length) console.log(`  -- 実行先が残した記録: ${kept.join(" / ").slice(0, 300)}`);
+    assert.equal((await mcp.call("list_agents")).savedConversations.length, kept.length);
+    if (!kept.length) assert.equal(records(), 0, "削除後に会話記録が残らない");
+    step("保存しない既定と、保存した会話の削除");
+  } finally {
+    await mcp?.client.close().catch(() => {});
+    if (existsSync(dir)) rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+  }
+}
+
+const api = await startMockApi();
+try { for (const provider of providers) await check(provider, api); }
+finally { await api.close(); }
+console.log(`完了: ${providers.join(", ") || "対象なし"}`);

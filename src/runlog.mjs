@@ -1,6 +1,7 @@
 // 実行記録（JSONL）。モデル別の使用量集計と、観測したモデル名の取得に使う。
 import { appendFileSync, readFileSync, mkdirSync, statSync, writeFileSync, renameSync, openSync, readSync, closeSync } from "node:fs";
 import path from "node:path";
+import { normalizeUsage, addTokens, describeTokens } from "./usage.mjs";
 
 // 本運用で無制限に増えないよう、上限を超えたら新しい側の半分だけ残す（集計・観測モデルは残った範囲で行う）。
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -42,10 +43,12 @@ export class RunLog {
     // 本文やエラーの部分文字列でも秘密が漏れるため、記録可能なメタデータだけを選ぶ。
     const fields = ["runId", "rootId", "parentRun", "depth", "provider",
       "modelRequested", "modelUsed", "modelsObserved", "effort", "permission", "isolation",
-      "phase", "startedAt", "endedAt", "ok", "status", "timedOut", "durationMs"];
+      "phase", "operation", "startedAt", "endedAt", "ok", "status", "timedOut", "durationMs"];
     const entry = Object.fromEntries(fields.filter(k => rec[k] !== undefined).map(k => [k, rec[k]]));
     if (rec.usage && typeof rec.usage === "object")
       entry.usage = Object.fromEntries(Object.entries(rec.usage).filter(([, v]) => typeof v === "number" && Number.isFinite(v)));
+    const tokens = normalizeUsage(rec.usage);
+    if (tokens) entry.tokens = tokens; // 実行先で項目名が違うため、比較用に共通化した値も残す
     // 記録の失敗（容量不足・権限・削除されたデータフォルダ等）で、実行済みの結果を失わせない。
     try {
       try { appendFileSync(this.file, JSON.stringify(entry) + "\n", { mode: 0o600 }); }
@@ -105,11 +108,13 @@ export class RunLog {
     for (const r of this.read()) {
       if (r.phase !== "end" || Date.parse(r.endedAt) < t || (provider && r.provider !== provider)) continue;
       const k = `${r.provider}/${r.modelUsed || r.modelRequested || "(default)"}`;
-      const a = (agg[k] ||= { provider: r.provider, model: r.modelUsed || r.modelRequested || null, runs: 0, ok: 0, failed: 0, timedOut: 0, totalMs: 0, usage: {} });
+      const a = (agg[k] ||= { provider: r.provider, model: r.modelUsed || r.modelRequested || null, runs: 0, ok: 0, failed: 0, timedOut: 0, totalMs: 0, usage: {}, tokens: null });
       a.runs++; r.ok ? a.ok++ : a.failed++; if (r.timedOut) a.timedOut++;
       a.totalMs += r.durationMs || 0;
       for (const [uk, uv] of Object.entries(r.usage || {})) if (typeof uv === "number") a.usage[uk] = (a.usage[uk] || 0) + uv;
+      const tokens = r.tokens || normalizeUsage(r.usage); // 旧版の記録には共通化した値が無い
+      if (tokens) a.tokens = addTokens(a.tokens, tokens);
     }
-    return Object.values(agg);
+    return Object.values(agg).map(a => ({ ...a, tokens: describeTokens(a.tokens) }));
   }
 }

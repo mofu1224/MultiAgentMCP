@@ -9,6 +9,8 @@ import { Mailboxes } from "./mailbox.mjs";
 import { StatusChannel } from "./watch.mjs";
 import { AgentRuntime, RuntimeShuttingDown } from "./runtime.mjs";
 import { AgentStatus, statusFromEvent } from "./status.mjs";
+import { SessionStore } from "./session-store.mjs";
+import { normalizeUsage, addTokens, describeTokens } from "../usage.mjs";
 import { effectivePermission } from "../control.mjs";
 
 const ROOT = "root"; // MCPの親（原典のroot thread）宛ての受信箱
@@ -40,8 +42,12 @@ class PendingSpawn {
 export class ChildControl {
   constructor(runner, { maxLiveSessions = 6, maxJobs = 100, maxContextChars = 400000,
     waitTimeouts = { minMs: 100, defaultMs: 30000, maxMs: 300000 }, interruptGraceMs = 5000,
-    idleSessionMs = 1800000, resolveProvider } = {}) {
+    idleSessionMs = 1800000, resolveProvider, persistConversations = false } = {}) {
     this.runner = runner;
+    this.persistConversations = persistConversations; // persist省略時の既定（configの利用者設定）
+    // 保存する会話の台帳。共有DBが無い構成では保存・再開を提供しない。
+    this.store = typeof runner.coordinator?.db === "function"
+      ? new SessionStore(runner.coordinator, { ownerId: runner.sessionId || randomUUID() }) : null;
     // 本運用で親が閉じ忘れても止まらないよう、常駐プロセスと保持ジョブは古い順に自動で空ける（原典のresidency相当を簡略化）。
     this.idleSessionMs = idleSessionMs;
     this.closingSessions = new Set();
@@ -92,10 +98,55 @@ export class ChildControl {
     return typeof provider?.openSession === "function" ? "native" : "replay";
   }
 
+  // ---- 保存と再開（persist指定の会話） ----
+  #sessionCapabilities(providerId) {
+    try { return this.resolveProvider(providerId)?.capabilities?.session || {}; } catch { return {}; }
+  }
+  /** 子プロセスが無くなっても続けられる会話か。停止を確認できない子が残る間は、同じ会話を二重に開かない。 */
+  #resumable(agent) { return !!agent.persist && !agent.failedSession && !agent.closing; }
+  #newAgent({ id = randomUUID(), ...fields }) {
+    const agent = { id, history: "", busy: false, executing: false, session: null, reservation: null, committed: false, broken: null,
+      exhausted: false, closing: false, evicting: false, droppedLateEvents: 0, currentTurnId: null, currentJobId: null, persist: false, label: null,
+      native: { id: null, forkFrom: null, forkAt: null, checkpoint: null, baseline: null, previousIds: [] }, tokens: null, context: null, turns: 0,
+      status: new StatusChannel({ status: AgentStatus.PendingInit }), createdAt: new Date().toISOString(), lastUsedAt: Date.now(), ...fields };
+    this.agents.set(agent.id, agent);
+    return agent;
+  }
+  /** 台帳へ保存する。失敗しても実行結果は失わせず、再開できない恐れを警告として返す。 */
+  #save(agent) {
+    if (!agent.persist || !this.store) return null;
+    const { provider, model, effort, cwd, permission, label, native, createdAt, turns } = agent;
+    try { this.store.save(agent.id, { provider, model, effort: effort ?? null, cwd, permission, label, native, createdAt, turns }); return null; }
+    catch (error) { return `会話の保存情報を更新できませんでした（サーバー再起動後に再開できない場合があります）: ${error.message}`; }
+  }
+  /** このサーバーに無い会話を台帳から引き継ぐ。履歴の本文は実行先の会話記録にあり、次の入力時に再開する。 */
+  #restore(id) {
+    const saved = this.store?.claim(id);
+    if (!saved) return null;
+    return this.#newAgent({ id, mode: "native", provider: saved.provider, model: saved.model, effort: saved.effort ?? undefined,
+      cwd: saved.cwd, isolation: undefined, permission: saved.permission ?? null, persist: true, label: saved.label ?? null,
+      native: { id: null, forkFrom: null, forkAt: null, checkpoint: null, baseline: null, previousIds: [], ...saved.native }, turns: saved.turns || 0,
+      createdAt: saved.createdAt });
+  }
+  #forget(agent) {
+    this.agents.delete(agent.id);
+    if (agent.persist) this.store?.release(agent.id);
+  }
+  /** 再開前に、保存・分岐の指定がその実行先・権限で成り立つかを確かめる。黙って保存なしへ落とさない。 */
+  #resolvePersistence(req, { persist, fork_session_id }) {
+    const native = this.#mode(req) === "native", caps = this.#sessionCapabilities(req.provider);
+    if (persist || fork_session_id) {
+      if (!native) throw new Error("persist・fork_session_idはfull-accessのnative会話だけで使えます");
+      if (!caps.resume) throw new Error(`${req.provider} は会話の保存・再開に未対応です`);
+      if (persist && !this.store) throw new Error("共有DBが無いため会話を保存できません");
+    }
+    return persist ?? (this.persistConversations && native && !!caps.resume && !!this.store);
+  }
+
   // ---- 自動で空ける（常駐プロセス・保持ジョブ・会話記録） ----
   /** 常駐プロセスだけを解放する。会話は残し、継続要求には明確な理由を返す。 */
   #evict(agent, reason) {
-    agent.closing = true;
+    agent.closing = agent.evicting = true;
     // 停止に失敗した子の再試行で、解放数を重ねて数えたり、先に記録した理由を上書きしたりしない。
     agent.broken ||= reason;
     if (!agent.evicted) { agent.evicted = true; this.evictions++; }
@@ -104,7 +155,7 @@ export class ChildControl {
       if (result === "failed") agent.lastUsedAt = Date.now();
       else agent.status.set({ status: AgentStatus.Shutdown });
       return result;
-    }).finally(() => { agent.closing = false; }));
+    }).finally(() => { agent.closing = agent.evicting = false; }));
   }
   /** 停止中の子をshutdownと常駐枠の確保で待てるよう登録する。 */
   #trackClosing(stopping) {
@@ -112,9 +163,14 @@ export class ChildControl {
     this.closingSessions.add(tracked);
     return tracked;
   }
-  #idleSessions() {
-    return [...this.agents.values()].filter(a => (a.session || a.failedSession) && a.committed && !a.busy && !a.closing)
-      .sort((a, b) => a.lastUsedAt - b.lastUsedAt);
+  /**
+   * 子プロセスを解放してよい会話を、長く使っていない順に返す。includeQueuedでは、実行枠を待っているだけの保存した会話も
+   * 最後の候補に加える（順番が来たら再開できる）。保存していない会話は、解放すると受付済みの依頼を失うため加えない。
+   */
+  #idleSessions({ includeQueued = false } = {}) {
+    return [...this.agents.values()].filter(a => (a.session || a.failedSession) && a.committed && !a.closing
+        && (!a.busy || (includeQueued && !a.executing && this.#resumable(a))))
+      .sort((a, b) => a.busy - b.busy || a.lastUsedAt - b.lastUsedAt);
   }
   /** 一定時間使われていない常駐プロセスを解放する（定期実行）。 */
   async evictIdle(now = Date.now()) {
@@ -124,19 +180,24 @@ export class ChildControl {
         closing.push(this.#evict(agent, `${Math.round(this.idleSessionMs / 60000)}分以上使われなかったため子プロセスを解放しました`));
     await Promise.allSettled(closing);
   }
-  /** 常駐上限に達していたら、最も長く使われていない会話の子プロセスを解放して枠を作る。 */
-  async #makeRoomForSession() {
+  /**
+   * 常駐枠を予約する。上限に達していたら、最も長く使われていない会話の子プロセスを解放して枠を作る。
+   * 空きの確認と予約の間に他の開始が割り込まないよう、確認した同じ処理の中で予約まで行う。
+   */
+  async #reserveSession(signal) {
     while (this.registry.total >= this.maxLiveSessions) {
-      const oldest = this.#idleSessions()[0];
+      signal?.throwIfAborted();
+      const oldest = this.#idleSessions({ includeQueued: true })[0];
       if (!oldest) {
         // 自動解放・closeで停止中の子があれば、その終了で枠が空くのを待って再確認する。
-        if (!this.closingSessions.size) return; // 全て実行中なら空けない（上限エラーを返す）
+        if (!this.closingSessions.size) break; // 全て実行中なら空けない（上限エラーを返す）
         await Promise.race(this.closingSessions).catch(() => {});
         continue;
       }
       const stopped = await this.#evict(oldest, `常駐上限（${this.maxLiveSessions}）のため、最も長く使われていない会話の子プロセスを解放しました`);
-      if (stopped === "failed") return; // 停止未確認の子を上限外へ追い出さない
+      if (stopped === "failed") break; // 停止未確認の子を上限外へ追い出さない
     }
+    return this.registry.reserveSpawnSlot(this.maxLiveSessions);
   }
   /** 終わったジョブを古い順に捨てる。実行中のジョブは捨てない。 */
   #pruneJobs() {
@@ -151,24 +212,35 @@ export class ChildControl {
       const referenced = new Set([...this.jobs.values()].map(j => j.conversationId));
       for (const [id, agent] of this.agents) {
         if (this.agents.size <= this.maxJobs) break;
-        if (!agent.session && !agent.failedSession && !agent.committed && !agent.busy && !agent.closing && !agent.reservation?.active && !referenced.has(id)) this.agents.delete(id);
+        if (!agent.session && !agent.failedSession && !agent.committed && !agent.busy && !agent.closing && !agent.reservation?.active && !referenced.has(id)) this.#forget(agent);
       }
     }
   }
 
   // ---- 開始・継続（原典 api.rs の spawn / send） ----
-  start(input, { onProgress, notify = true } = {}) {
+  /** command: ハーネスのコマンド { name, args }。依頼文の代わりに実行し、許可・枠・期限・取消の扱いは通常の入力と同じ。 */
+  start(input, { onProgress, notify = true, command } = {}) {
     if (this.runtime.closed) throw new RuntimeShuttingDown();
     this.#pruneJobs();
     if (this.jobs.size >= this.maxJobs) throw new Error(`実行中のジョブが保持上限（${this.maxJobs}）に達しています。完了を待ってください`);
-    const { conversation_id, ...req } = structuredClone(input);
+    const { conversation_id, persist, label, fork_session_id, ...req } = structuredClone(input);
+    if (conversation_id && !this.agents.has(conversation_id) && this.#restore(conversation_id)) {
+      // 引き継いだ直後に受付を拒否する場合は、他のサーバーが使えるよう所有を返す。
+      try { return this.start(input, { onProgress, notify, command }); }
+      catch (error) { this.#forget(this.agents.get(conversation_id)); throw error; }
+    }
     let agent = conversation_id ? this.agents.get(conversation_id) : null;
     const normalized = effectivePermission(req);
+    const persistNew = conversation_id ? null : this.#resolvePersistence(req, { persist, fork_session_id });
     if (conversation_id) {
-      if (!agent) throw new Error("会話が存在しません（再起動後の会話は継続できません）");
-      if (agent.closing) throw new Error("この会話は終了処理中です");
+      if (!agent) throw new Error("会話が存在しません（persistで保存していない会話は、サーバーの再起動後に継続できません）");
+      if (fork_session_id) throw new Error("fork_session_idは新しい会話の開始時だけ指定できます");
+      if (persist !== undefined && persist !== agent.persist) throw new Error("persistは会話の開始時だけ指定できます");
+      // 保存した会話の自動解放中なら受け付け、停止が確定してから再開する（#executeNative）。
+      const evicting = agent.closing && agent.evicting && agent.persist;
+      if (agent.closing && !evicting) throw new Error("この会話は終了処理中です");
       if (agent.busy) throw new Error("この会話は実行中です。完了または取消の確定を待ってください");
-      if (agent.broken) throw new Error(`この会話は継続できません（${agent.broken}）。新しい会話を開始してください`);
+      if (agent.broken && !evicting && !this.#resumable(agent)) throw new Error(`この会話は継続できません（${agent.broken}）。新しい会話を開始してください`);
       if (agent.exhausted) throw new Error("会話履歴の上限です。要約を渡して新しい会話を開始してください");
       if (agent.provider !== req.provider || agent.cwd !== req.cwd)
         throw new Error("会話のprovider/cwdを変更できません。新しい会話を開始してください");
@@ -184,36 +256,35 @@ export class ChildControl {
         throw new Error("この実行先は会話中のEffort変更に未対応です。新しい会話を開始してください");
     }
     const history = agent?.history || "";
+    if (command && (agent ? agent.mode : this.#mode(req)) !== "native") throw new Error("コマンド実行はfull-accessのnative会話だけで使えます");
     // replayでは履歴と新しいcontextを区切り（2文字）で連結し、入力スキーマの上限（CONTEXT_LIMIT）も超えない。
     const combined = history ? history.length + 2 + (req.context?.length || 0) : (req.context?.length || 0);
     if (combined > Math.min(this.maxContextChars, CONTEXT_LIMIT))
       throw new Error("会話コンテキストの上限です。必要な要約を渡して新しい会話を開始してください");
     if (!agent) {
-      agent = { id: randomUUID(), mode: this.#mode(req), provider: req.provider, cwd: req.cwd,
-        isolation: req.isolation, permission: normalized.permission ?? null, model: req.model, effort: req.effort,
-        history: "", busy: false, session: null, reservation: null, committed: false, broken: null,
-        exhausted: false, closing: false, droppedLateEvents: 0, currentTurnId: null, currentJobId: null,
-        status: new StatusChannel({ status: AgentStatus.PendingInit }), createdAt: new Date().toISOString(), lastUsedAt: Date.now() };
-      this.agents.set(agent.id, agent);
-    }
+      agent = this.#newAgent({ mode: this.#mode(req), provider: req.provider, cwd: req.cwd, isolation: req.isolation,
+        permission: normalized.permission ?? null, model: req.model, effort: req.effort, persist: persistNew, label: label ?? null,
+        native: { id: null, forkFrom: fork_session_id ?? null, forkAt: null, checkpoint: null, baseline: null, previousIds: [] } });
+    } else if (label !== undefined) agent.label = label;
     agent.lastUsedAt = Date.now();
     // 常駐枠の予約（原典 reserve_spawn_slot）は、検証と実行枠の確保を通った後、子プロセスを起動する直前に行う（#executeNative）。
     // 拒否される要求のために使用中の会話を解放しないため。
     const membership = this.runtime.admitStart();
     const jobId = randomUUID(), turnId = randomUUID();
     const job = { jobId, conversationId: agent.id, turnId, status: "accepted", createdAt: new Date().toISOString(),
-      sequence: 0, events: [], ctrl: new AbortController(), onProgress, membership, notify };
+      sequence: 0, events: [], ctrl: new AbortController(), onProgress, membership, notify, command };
     agent.busy = true;
     agent.currentTurnId = turnId;
     agent.currentJobId = jobId;
     this.jobs.set(jobId, job);
     this.#event(job, { stage: "accepted", mode: agent.mode });
     // 継続方式: nativeはアダプター会話へ新しい入力だけを渡す。replayは明示した履歴再送（制限権限・brokered・セッション非対応先）。
-    const runReq = agent.mode === "replay" && history ? { ...req, context: `${history}\n\n${req.context || ""}` } : req;
+    // replayの履歴はRunnerがプロンプトの先頭に置く（前回と同じ先頭を保ち、実行先のプロンプトキャッシュを使えるようにする）。
     let prepared;
     let running;
     try {
-      running = this.runner.run(runReq, { signal: job.ctrl.signal,
+      running = this.runner.run(req, { signal: job.ctrl.signal,
+        ...(agent.mode === "replay" && history && { history }), ...(command && { operation: `command:${command.name}` }),
         onPrepared: prompt => { prepared = prompt; },
         onProgress: progress => this.#progress(agent, job, progress),
         ...(agent.mode === "native" && { execute: (execution, v) => this.#executeNative(agent, job, execution, v) }) });
@@ -226,23 +297,42 @@ export class ChildControl {
   }
 
   async #executeNative(agent, job, execution, v) {
+    agent.executing = true; // ここから終わるまで、子プロセスを解放の対象にしない
+    try {
+      // 実行枠を待つ間に子を解放し始めていた場合は、停止が確定してから再開する（同じ会話を二重に開かない）。
+      while (agent.closing) await Promise.race([...this.closingSessions]);
+      return await this.#executeTurn(agent, job, execution, v);
+    } finally { agent.executing = false; }
+  }
+  async #executeTurn(agent, job, execution, v) {
+    // 保存した会話は、待機中に落ちた・自動解放された子の代わりを起動して続ける。失敗したターン自体は再実行しない。
+    if (this.#resumable(agent) && agent.session?.alive === false && await this.#stopSession(agent, "dead_session") === "failed") {
+      agent.broken = "終了した子プロセスの停止を確認できません";
+      return { ok: false, error: agent.broken, proc: { aborted: false } };
+    }
+    // 停止を確認できない子が残る間は、別の子で同じ会話を開かない。
+    if (agent.failedSession) return { ok: false, error: `この会話は継続できません（${agent.broken || agent.closeFailed}）`, proc: { aborted: false } };
     if (!agent.session) {
+      if (agent.broken || agent.evicted) { agent.broken = null; agent.evicted = false; }
+      const { native } = agent;
+      const resume = native.id ? { id: native.id, fork: false } : native.forkFrom ? { id: native.forkFrom, fork: true, at: native.forkAt } : null;
       if (!agent.reservation?.active) {
-        await this.#makeRoomForSession(); // 停止確認後にだけ新しい子の枠を予約する
-        try { agent.reservation = this.registry.reserveSpawnSlot(this.maxLiveSessions); }
-        catch (error) { return { ok: false, error: error.message, proc: { aborted: false } }; }
+        try { agent.reservation = await this.#reserveSession(execution.signal); } // 停止確認後にだけ新しい子の枠を予約する
+        catch (error) { return { ok: false, error: error.message, proc: { aborted: execution.signal.aborted } }; }
       }
       let pending;
       try { pending = new PendingSpawn(this.runtime.admitStart().teardownGuard("open_session", agent.id)); }
       catch (error) { return { ok: false, error: error.message, proc: { aborted: true } }; }
       try {
         const session = await v.provider.openSession({ model: v.model, effort: v.effort, cwd: v.cwd,
-          permission: v.permission, env: execution.env, signal: execution.signal });
+          permission: v.permission, env: execution.env, signal: execution.signal,
+          ...(agent.persist && { persist: true }), ...(resume && { resume, usageBaseline: native.baseline }) });
         pending.hold(session);
         execution.signal.throwIfAborted();
         agent.session = pending.disarm();
         agent.reservation.commit({ agentId: agent.id, provider: agent.provider, mode: agent.mode, createdAt: agent.createdAt });
         agent.committed = true;
+        if (native.id) { job.resumed = true; this.#event(job, { stage: "session-resumed" }); }
       } catch (error) {
         const failed = await pending.cleanup();
         if (failed) {
@@ -258,13 +348,18 @@ export class ChildControl {
     }
     let res;
     try {
-      res = await agent.session.turn({ turnId: job.turnId, prompt: execution.prompt, model: v.model, effort: v.effort,
-        jsonSchema: execution.jsonSchema, signal: execution.signal, interruptGraceMs: this.interruptGraceMs,
-        onEvent: event => this.#adapterEvent(agent, event) });
+      const turn = { turnId: job.turnId, model: v.model, effort: v.effort, signal: execution.signal,
+        interruptGraceMs: this.interruptGraceMs, onEvent: event => this.#adapterEvent(agent, event) };
+      if (!job.command) res = await agent.session.turn({ ...turn, prompt: execution.prompt, jsonSchema: execution.jsonSchema });
+      else if (typeof agent.session.command !== "function") res = { ok: false, error: `${agent.provider} はコマンド実行に未対応です` };
+      else res = await agent.session.command({ ...turn, name: job.command.name, args: job.command.args });
     } catch (error) {
       res = { ok: false, error: error.message, broken: `実行先との通信が失敗しました: ${error.message}` };
     }
     if (res.ok) { agent.model = v.model; agent.effort = v.effort; }
+    this.#recordTurn(agent, res);
+    const saveWarning = this.#save(agent);
+    if (saveWarning) res = { ...res, warnings: [...(res.warnings || []), saveWarning] };
     if (res.broken) {
       // 実行器が壊れたら通常経路へ切り替えず、この会話だけを継続不能にする。
       agent.broken = res.broken;
@@ -273,12 +368,33 @@ export class ChildControl {
     return { ...res, proc: { aborted: !!res.aborted, timedOut: !!res.timedOut } };
   }
 
+  /** 再開に使う会話ID・累計使用量と、親に見せるトークン・文脈量を更新する。 */
+  #recordTurn(agent, res) {
+    const { session, native } = agent;
+    agent.turns++;
+    if (session.nativeId) {
+      native.id = session.nativeId;
+      if (session.checkpoint !== undefined) native.checkpoint = session.checkpoint;
+      native.forkFrom = native.forkAt = null; // 分岐先が確定したので、以後は分岐元でなく自分の会話を再開する
+      native.baseline = session.usageBaseline ?? null;
+      native.previousIds = [...new Set([...native.previousIds, ...(session.previousIds || [])])].filter(id => id !== native.id).slice(-20);
+    }
+    const tokens = normalizeUsage(res.usage);
+    if (tokens) agent.tokens = addTokens(agent.tokens, tokens);
+    if (res.context) agent.context = res.context;
+  }
+
   #finishTurn(agent, job, result, { prepared, input, history }) {
     if (!result || typeof result !== "object" || typeof result.status !== "string")
       result = { status: "failed", error: "実行結果の形式が不正です", output: "" };
-    job.result = { ...result, jobId: job.jobId, conversationId: agent.id, mode: agent.mode };
+    job.result = { ...result, jobId: job.jobId, conversationId: agent.id, mode: agent.mode, ...(job.resumed && { resumed: true }),
+      // 会話の子を失った失敗でも、保存した会話なら同じIDで続けられることを親へ伝える。
+      ...(agent.broken && this.#resumable(agent) && { resumable: true }) };
     job.status = result.status;
     if (agent.mode === "replay") {
+      const tokens = normalizeUsage(result.usage);
+      if (tokens) agent.tokens = addTokens(agent.tokens, tokens);
+      if (result.status === "succeeded") agent.turns++;
       if (result.status === "succeeded") {
         const turn = prepared
           ? `${prepared}\n\n# 過去の応答\n${result.output || ""}`
@@ -353,8 +469,82 @@ export class ChildControl {
     return [...this.agents.values()].map(a => ({
       conversationId: a.id, provider: a.provider, mode: a.mode, permission: a.permission,
       isolation: a.isolation || null, model: a.model, effort: a.effort ?? null, status: a.status.value.status,
-      busy: a.busy, liveSession: !!(a.session || a.failedSession), ...(a.evicted && { evicted: true }), ...(a.broken && { broken: a.broken }), createdAt: a.createdAt,
+      ...(a.label && { label: a.label }), ...(a.persist && { persist: true }), ...(a.forkedFrom && { forkedFrom: a.forkedFrom }),
+      busy: a.busy, liveSession: !!(a.session || a.failedSession) && a.session?.alive !== false, ...(a.evicted && { evicted: true }),
+      // 保存した会話は子が無くても続けられるため、継続不能（broken）ではなく停止中（suspended）と表す。
+      ...(a.broken && (this.#resumable(a) ? { suspended: a.broken, resumable: true } : { broken: a.broken })),
+      turns: a.turns, ...(a.tokens && { tokens: describeTokens(a.tokens) }), ...(a.context && { context: a.context }),
+      // 実行先のプロンプトキャッシュは時間で失効するため、最後に使ってからの秒数を示す。
+      idleSeconds: a.busy ? 0 : Math.max(0, Math.round((Date.now() - a.lastUsedAt) / 1000)), createdAt: a.createdAt,
     }));
+  }
+  /** 台帳にあり、このサーバーがまだ開いていない会話（再起動前・別サーバーの会話）。 */
+  savedConversations() {
+    return (this.store?.list() || []).filter(s => !this.agents.has(s.conversationId))
+      .map(({ native, ...saved }) => ({ ...saved, resumable: !saved.inUse }));
+  }
+
+  // ---- 会話の操作（途中指示・分岐・コマンド一覧） ----
+  /** 実行中のターンへ追加の指示を渡す。中断せず、結果は同じジョブにまとまる。 */
+  async steer(jobId, message) {
+    const job = this.require(jobId), agent = this.agents.get(job.conversationId);
+    if (job.result) throw new Error("ジョブは終了しています。send_agent_messageで続けてください");
+    if (job.ctrl.signal.aborted) throw new Error("取消中のジョブには指示できません");
+    if (!agent?.session) throw new Error(agent?.mode === "replay" ? "この会話（mode=replay）は途中指示に対応しません" : "子がまだ開始していません。runningになってから送ってください");
+    if (typeof agent.session.steer !== "function") throw new Error(`${agent.provider} は途中指示に未対応です`);
+    if (message.length > this.maxContextChars) throw new Error("途中指示が長すぎます");
+    await agent.session.steer({ turnId: job.turnId, text: message });
+    this.#event(job, { stage: "steered" });
+    return { jobId, conversationId: agent.id, steered: true };
+  }
+
+  /** 会話をその時点で分岐する。生成は行わず、次の入力から別の会話として続く。元の会話は変わらない。 */
+  fork(conversationId, { label, persist } = {}) {
+    if (this.runtime.closed) throw new RuntimeShuttingDown();
+    this.#pruneJobs();
+    const source = this.agents.get(conversationId);
+    if (source?.busy) throw new Error("実行中の会話は分岐できません。完了または取消の確定を待ってください");
+    if (source?.closing) throw new Error("この会話は終了処理中です");
+    if (source?.exhausted) throw new Error("会話履歴の上限に達した会話は分岐できません");
+    const common = a => ({ provider: a.provider, model: a.model, effort: a.effort ?? undefined, cwd: a.cwd, permission: a.permission ?? null });
+    if (source?.mode === "replay") {
+      if (persist) throw new Error("persistはfull-accessのnative会話だけで使えます");
+      const forked = this.#newAgent({ ...common(source), mode: "replay", isolation: source.isolation, history: source.history,
+        label: label ?? null, forkedFrom: conversationId });
+      return { conversationId: forked.id, forkedFrom: conversationId, mode: "replay" };
+    }
+    const saved = source || this.store?.peek(conversationId);
+    if (!saved) throw new Error("会話が存在しません");
+    const from = saved.native?.id || saved.native?.forkFrom;
+    if (source && !source.persist) throw new Error("保存していないnative会話は分岐できません。start_agentでpersist:trueを指定した会話を使ってください");
+    if (!from) throw new Error("まだ一度も実行していない会話は分岐できません");
+    // 分岐は次の入力時に実行先で行う。それまでに元の会話が進んでも、いまの位置から分岐するよう位置も記録する。
+    const at = saved.native.id ? saved.native.checkpoint ?? null : saved.native.forkAt ?? null;
+    const forked = this.#newAgent({ ...common(saved), mode: "native", isolation: undefined, persist: persist ?? true, label: label ?? null,
+      forkedFrom: conversationId, native: { id: null, forkFrom: from, forkAt: at, checkpoint: null, baseline: saved.native.baseline ?? null, previousIds: [] } });
+    const warning = this.#save(forked);
+    return { conversationId: forked.id, forkedFrom: conversationId, mode: "native", persist: forked.persist, ...(warning && { warnings: [warning] }) };
+  }
+
+  /** 会話で使えるハーネスのコマンド。固定の一覧を持つ実行先は、子が無くても返す。 */
+  async listCommands(conversationId) {
+    const agent = this.agents.get(conversationId) || this.store?.peek(conversationId);
+    if (!agent) throw new Error("会話が存在しません");
+    if (agent.session?.listCommands && agent.session.alive !== false) return { conversationId, provider: agent.provider, commands: await agent.session.listCommands() };
+    const { commands } = this.#sessionCapabilities(agent.provider);
+    if (!commands) throw new Error(`${agent.provider} はコマンド実行に未対応です`);
+    if (Array.isArray(commands)) return { conversationId, provider: agent.provider, commands: commands.map(name => ({ name })) };
+    throw new Error("子プロセスが動いていないため一覧を取得できません。会話を1ターン実行した後に取得してください");
+  }
+
+  /** コマンド実行の入力を、会話に記録した設定で補う（省略時だけ。指定された値は通常どおり照合する）。 */
+  commandRequest({ command, args, ...input }) {
+    const known = input.conversation_id && (this.agents.get(input.conversation_id) || this.store?.peek(input.conversation_id));
+    const req = { ...(known && { provider: known.provider, model: known.model, cwd: known.cwd,
+      ...(known.effort != null && { effort: known.effort }), ...(known.permission && { permission: known.permission }) }), ...input };
+    const name = command.replace(/^\//, "");
+    if (!req.provider || !req.model) throw new Error("新しい会話でコマンドを実行する場合はprovider・model・effort・cwdの指定が必要です");
+    return { req: { ...req, task: `/${name}${args ? ` ${args}` : ""}` }, command: { name, args: args ?? "" } };
   }
   status() {
     return { liveSessions: this.registry.total, maxLiveSessions: this.maxLiveSessions,
@@ -432,8 +622,11 @@ export class ChildControl {
     }
   }
 
-  async close(conversationId) {
-    const agent = this.agents.get(conversationId);
+  /** 保存した会話は、既定では子プロセスだけを閉じて後から再開できる。deleteSavedで台帳と実行先の会話記録も消す。 */
+  async close(conversationId, { deleteSaved = false } = {}) {
+    const agent = this.agents.get(conversationId) || (deleteSaved ? this.#restore(conversationId) : null);
+    if (!agent && this.store?.peek(conversationId))
+      return { conversationId, closed: true, session: "none", saved: true, history: "子プロセスはありません。保存した会話はそのまま残ります（消すにはdelete_saved:true）" };
     if (!agent) throw new Error("会話が存在しません");
     if (agent.busy) throw new Error("実行中の会話は破棄できません。cancel_agentの後、終了確認してから閉じてください");
     if (agent.closing) throw new Error("この会話は終了処理中です");
@@ -452,12 +645,26 @@ export class ChildControl {
     for (const [id, job] of this.jobs) if (job.conversationId === conversationId) this.jobs.delete(id);
     this.mailboxes.take(ROOT, notice => notice.conversationId === conversationId);
     this.mailboxes.poke(ROOT); // 破棄したジョブを待っている待機者を期限まで待たせない
+    if (agent.persist) {
+      if (!deleteSaved) {
+        this.store.release(conversationId);
+        return { conversationId, closed: true, session, saved: true, history: "会話は保存済み。同じconversation_idで再開できます" };
+      }
+      const ids = [...agent.native.previousIds, agent.native.id].filter(Boolean);
+      let warning = null;
+      if (ids.length) try { warning = await this.resolveProvider(agent.provider).deleteSaved({ ids, cwd: agent.cwd }); }
+      catch (error) { warning = `実行先の会話記録を削除できませんでした: ${error.message}`; }
+      // 実行先の記録を消せなかった場合は台帳を残し、後からもう一度削除できるようにする。
+      if (warning) { this.store.release(conversationId); return { conversationId, closed: true, session, saved: true, warnings: [warning] }; }
+      this.store.remove(conversationId);
+      return { conversationId, closed: true, session, saved: false, history: "保存した会話を削除しました" };
+    }
     return { conversationId, closed: true, session,
       history: agent.mode === "native" ? "子プロセス内の会話をプロセス終了で破棄（ディスクへ保存しない設定）" : "メモリ内の履歴を破棄" };
   }
 
-  async run(req, { signal, onProgress } = {}) {
-    const job = this.start(req, { onProgress, notify: false });
+  async run(req, { signal, onProgress, command } = {}) {
+    const job = this.start(req, { onProgress, notify: false, command });
     const abort = () => this.cancel(job.jobId);
     signal?.addEventListener("abort", abort, { once: true });
     if (signal?.aborted) abort();
@@ -479,6 +686,7 @@ export class ChildControl {
     await Promise.allSettled([...this.agents.values()].filter(agent => agent.failedSession)
       .map(agent => this.#stopSession(agent, "shutdown_retry")));
     this.mailboxes.close();
+    this.store?.close(); // 保存した会話の所有を返し、次のサーバーがすぐ引き継げるようにする
     return this.runtime.wait();
   }
 }

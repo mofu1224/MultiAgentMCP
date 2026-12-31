@@ -8,7 +8,7 @@ import { Registry } from "./registry.mjs";
 import { RunLog } from "./runlog.mjs";
 import { Runner } from "./runner.mjs";
 import { loadAllowlist, allowedEntry } from "./allowlist.mjs";
-import { CONTROL, runRequest, brokeredRequest } from "./control.mjs";
+import { CONTROL, runRequest, brokeredRequest, conversationShape, commandRequest } from "./control.mjs";
 import { ChildControl } from "./child-control/control.mjs";
 import { Sandbox } from "./sandbox.mjs";
 import { readFileSync } from "node:fs";
@@ -24,10 +24,10 @@ await reg.init();
 const runner = new Runner(cfg, reg, log);
 const agents = new ChildControl(runner, { maxContextChars: cfg.policy.maxPromptChars,
   maxLiveSessions: cfg.policy.maxLiveSessions, maxJobs: cfg.policy.maxRetainedJobs, waitTimeouts: cfg.policy.waitTimeouts,
-  idleSessionMs: cfg.policy.liveSessionIdleMs });
+  idleSessionMs: cfg.policy.liveSessionIdleMs, persistConversations: cfg.policy.persistConversations });
 const sandbox = new Sandbox({ ...cfg.sandbox, coordinator: runner.coordinator });
-const conversationField = { conversation_id: z.string().uuid().optional().describe("同じサーバーの完了した会話を継続するID") };
-const agentRequest = runRequest.extend(conversationField);
+const conversationField = { conversation_id: z.string().uuid().optional().describe("継続する会話のID（このサーバーの完了した会話、または保存した会話）") };
+const agentRequest = runRequest.extend({ ...conversationField, ...conversationShape });
 
 const features = platformFeatures(process.platform, cfg.sandbox);
 // 版はクローン先のpackage.jsonが正本。
@@ -140,9 +140,34 @@ server.registerTool("start_agent", {
 }, safe(async args => reply(agents.start(args))));
 
 server.registerTool("send_agent_message", {
-  description: "完了した会話へ追加入力して新しいジョブを開始する。native会話は新しい入力だけを同じ子へ送る（過去入力を再送しない）。provider/cwd/権限/隔離方式は変更不可。モデル・Effortは毎回明示し再検証する。同時ターンは不可",
-  inputSchema: runRequest.extend({ conversation_id: z.string().uuid() }),
+  description: "完了した会話へ追加入力して新しいジョブを開始する。native会話は新しい入力だけを同じ子へ送る（過去入力を再送しない）。provider/cwd/権限/隔離方式は変更不可。モデル・Effortは毎回明示し再検証する。同時ターンは不可（実行中の子への追加指示はsteer_agent）。persistの会話は子が落ちた後やサーバー再起動後も再開する",
+  inputSchema: runRequest.extend({ conversation_id: z.string().uuid(), label: conversationShape.label }),
 }, safe(async args => reply(agents.start(args))));
+
+server.registerTool("steer_agent", {
+  description: "実行中の子へ、中断せずに追加の指示を渡す（方針の修正・情報の追加）。結果は同じjobIdにまとまる。Codex/Claudeのfull-access会話だけ対応。終わったジョブにはsend_agent_messageを使う",
+  inputSchema: { job_id: z.string().uuid(), message: z.string().min(1).max(400000) },
+}, safe(async ({ job_id, message }) => reply(await agents.steer(job_id, message))));
+
+server.registerTool("fork_conversation", {
+  description: "完了した会話をその時点で分岐し、新しいconversationIdを返す（生成はしない）。同じ前提から別の案を試す・並列に進める場合に使い、共通の履歴を再送しない。native会話はpersist:trueの会話だけ分岐できる",
+  inputSchema: { conversation_id: z.string().uuid(), label: conversationShape.label,
+    persist: z.boolean().optional().describe("分岐先も保存するか。native会話の既定はtrue") },
+}, safe(async ({ conversation_id, ...options }) => reply(agents.fork(conversation_id, options))));
+
+server.registerTool("list_agent_commands", {
+  description: "会話で実行できるハーネスのコマンド一覧（Codexは圧縮・レビュー・シェル・スキル等、Claudeはスラッシュコマンドとスキル）を返す",
+  inputSchema: { conversation_id: z.string().uuid() },
+}, safe(async ({ conversation_id }) => reply(await agents.listCommands(conversation_id))));
+
+server.registerTool("run_agent_command", {
+  description: "子のハーネスのコマンドを実行する（例: 長い会話の圧縮はcompact、CodexのレビューはreviewやClaudeのcode-review、文脈量の確認はClaudeのcontext・Codexのstatus）。設定は会話のものを使う。許可リスト・権限・認証を変えるコマンドは拒否する。通常の依頼はstart_agent/send_agent_messageを使う",
+  inputSchema: commandRequest,
+}, safe(async ({ background, ...input }, extra) => {
+  const { req, command } = agents.commandRequest(input);
+  if (background) return reply(agents.start(req, { command }));
+  return reply(agentResult(await agents.run(req, { command, signal: extra?.signal, ...(input.notify_progress && { onProgress: progress(extra) }) }), input));
+}));
 
 server.registerTool("wait_agents", {
   description: "指定ジョブ（省略時は任意のジョブ）が終了するまで待つ。timeout_msは最小値未満を最小値へ補正し、最大値超過は拒否する。期限到達時はtimedOut=trueで戻る。job_ids省略時に実行中のバックグラウンドジョブも未読通知も無ければ待たずにidle=trueで戻る。終了通知（jobId/状態のみ）を返す",
@@ -163,9 +188,9 @@ server.registerTool("get_agent", {
 }));
 
 server.registerTool("list_agents", {
-  description: "このMCPサーバーが所有するジョブと会話ID・状態を返す（依頼・応答本文は含まない）",
+  description: "このMCPサーバーが所有するジョブと会話ID・状態を返す（依頼・応答本文は含まない）。会話ごとの累計トークン（キャッシュの割合cacheHitRateを含む）・文脈量・最後に使ってからの秒数と、再開できる保存済みの会話（savedConversations）も返す",
   inputSchema: {},
-}, safe(async () => reply({ agents: agents.list(), conversations: agents.conversations(), control: agents.status() })));
+}, safe(async () => reply({ agents: agents.list(), conversations: agents.conversations(), savedConversations: agents.savedConversations(), control: agents.status() })));
 
 server.registerTool("cancel_agent", {
   description: "実行・待機中の子へ取消を要求する。取消要求だけで枠を返さず、終了後にget_agentで確定を確認する",
@@ -173,9 +198,10 @@ server.registerTool("cancel_agent", {
 }, safe(async ({ job_id }) => reply(agents.cancel(job_id))));
 
 server.registerTool("close_conversation", {
-  description: "完了した会話を閉じる。native会話は子プロセスの終了を待って常駐枠を返し、履歴とジョブ結果を破棄する。実行中は取消と終了確認が先に必要",
-  inputSchema: { conversation_id: z.string().uuid() },
-}, safe(async ({ conversation_id }) => reply(await agents.close(conversation_id))));
+  description: "完了した会話を閉じる。native会話は子プロセスの終了を待って常駐枠を返し、履歴とジョブ結果を破棄する。persistの会話は保存したまま閉じ、後から再開できる。実行中は取消と終了確認が先に必要",
+  inputSchema: { conversation_id: z.string().uuid(),
+    delete_saved: z.boolean().optional().describe("persistの会話の保存情報と、実行先CLIの会話記録も削除する。元に戻せない") },
+}, safe(async ({ conversation_id, delete_saved }) => reply(await agents.close(conversation_id, { deleteSaved: !!delete_saved }))));
 
 // 隔離実行はWindows MXC、またはconfigでDockerを明示した場合だけ公開する。
 if (features.isolatedCode) server.registerTool("sandbox_status", {
@@ -197,7 +223,7 @@ server.registerTool("get_run", {
 }, safe(async ({ run_id }) => reply(log.read().filter((r) => r.runId === run_id))));
 
 server.registerTool("usage_summary", {
-  description: "プロバイダー/モデル別の実行回数・成否・所要時間・トークン等の使用量を集計する",
+  description: "プロバイダー/モデル別の実行回数・成否・所要時間・トークン等の使用量と、共通化したトークン数・キャッシュの割合（tokens）を集計する",
   inputSchema: { since: z.string().refine(s => !Number.isNaN(Date.parse(s)), "ISO日時で指定してください").optional().describe("ISO日時"), provider: z.string().optional() },
 }, safe(async (a) => reply({ summary: log.summary(a), active: [...runner.active.values()] })));
 

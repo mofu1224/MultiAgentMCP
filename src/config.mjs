@@ -22,6 +22,7 @@ const DEFAULTS = {
     defaultPermission: "full-access", // 参考表示。実際の省略時正規化は control.mjs の effectivePermission
     maxLiveSessions: 6,          // 継続用に常駐する子プロセス（ネイティブ会話）の上限
     maxRetainedJobs: 100,        // メモリに保持するジョブ数（超えたら終わったものから古い順に捨てる）
+    persistConversations: false, // trueにすると、対応する実行先のfull-access会話を既定で保存する（persist省略時）
     liveSessionIdleMs: 1800000,  // この時間使われていない常駐子プロセスを解放（上限到達時は最古の待機中から解放）
     waitTimeouts: { minMs: 100, defaultMs: 30000, maxMs: 300000 },
     allowedCwdRoots: [],         // 空 = 制限なし
@@ -73,6 +74,7 @@ export function loadConfig() {
   for (const field of ["maxConcurrent", "maxDepth", "defaultTimeoutMs", "maxTimeoutMs", "maxPromptChars", "maxFileBytes", "modelCacheTtlMs", "maxLiveSessions", "maxRetainedJobs", "liveSessionIdleMs"]) {
     if (!Number.isSafeInteger(cfg.policy[field]) || cfg.policy[field] < 1) throw new Error(`policy.${field} は正の整数で指定してください`);
   }
+  if (typeof cfg.policy.persistConversations !== "boolean") throw new Error("policy.persistConversations は true か false で指定してください");
   const w = cfg.policy.waitTimeouts;
   if (!w || !["minMs", "defaultMs", "maxMs"].every(k => Number.isSafeInteger(w[k]) && w[k] > 0 && w[k] <= 2147483647) || !(w.minMs <= w.defaultMs && w.defaultMs <= w.maxMs))
     throw new Error("policy.waitTimeouts は正の整数の minMs <= defaultMs <= maxMs で指定してください");
