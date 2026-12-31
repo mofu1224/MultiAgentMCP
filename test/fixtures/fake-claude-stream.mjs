@@ -55,6 +55,16 @@ function next() {
   lifecycle(uuid, "started");
   init();
   replay(uuid, text);
+  if (text.includes("ASK_PARENT")) {
+    const tool = text.includes("APPROVAL") ? "Bash" : "AskUserQuestion";
+    const questions = [{ header: "Format", question: "Which format?", multiSelect: true,
+      options: [{ label: "CSV", description: "Table" }, { label: "JSON", description: "Object" }] }];
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id: "ask", name: tool, input: { questions } }] } });
+    out({ type: "control_request", request_id: "ask-1", request: { subtype: "can_use_tool",
+      tool_name: tool, tool_use_id: "ask", input: { questions }, requires_user_interaction: true } });
+    if (text.includes("WITHDRAW")) out({ type: "control_cancel_request", request_id: "ask-1" });
+    return;
+  }
   if (text === "/context") return result("success", `context ${memory.length}`, false, { local_command: "context" });
   if (text.startsWith("/compact")) {
     if (memory.length < 2) { cost += 0; return result("success", "Not enough messages to compact.", false, { local_command: "compact" }); }
@@ -120,7 +130,15 @@ function next() {
 
 readline.createInterface({ input: process.stdin }).on("line", line => {
   const msg = JSON.parse(line);
-  if (msg.type === "user") { lifecycle(msg.uuid, "queued"); queue.push({ uuid: msg.uuid, text: msg.message.content }); return next(); }
+  if (msg.type === "control_response" && msg.response.request_id === "ask-1" && pending)
+    return result("success", JSON.stringify(msg.response.response));
+  if (msg.type === "user") {
+    lifecycle(msg.uuid, "queued");
+    const content = msg.message.content;
+    const text = Array.isArray(content) ? content.map(c => c.type === "image" ? `data:${c.source.media_type};base64,${c.source.data}` : c.text).join("") : content;
+    queue.push({ uuid: msg.uuid, text });
+    return next();
+  }
   if (msg.type !== "control_request") return;
   const ok = response => out({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, ...(response && { response }) } });
   const refuse = error => out({ type: "control_response", response: { subtype: "error", request_id: msg.request_id, error } });

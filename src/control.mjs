@@ -43,6 +43,8 @@ export const runShape = {
   role: z.string().max(400000).optional(),
   context: z.string().max(400000).optional(),
   files: z.array(z.string().min(1).max(4096)).max(100).optional(),
+  images: z.array(z.string().min(1).max(4096)).min(1).max(4).optional()
+    .describe("画像対応モデルに添付するPNG/JPEGのローカルパス（cwd基準）。Codex/Claudeのfull-access専用。allowedCwdRootsの設定が必要。各maxFileBytes以内、合計4MiBまで"),
   cwd: z.string().min(1).max(4096).optional(),
   permission: z.enum(PERMISSIONS).optional().describe("省略時full-access（OSユーザー権限の範囲で標準編集・シェル）。read-only/workspace-writeは既存のCLI標準制限。brokeredではread-only/workspace-writeの明示が必須"),
   isolation: z.literal("brokered").optional().describe("敵対的な子には必須。ホスト推論と認証なしMXC操作を分離する。full-accessとは併用不可"),
@@ -58,6 +60,7 @@ if (!FEATURES.brokered) { delete runShape.isolation; delete runShape.max_steps; 
 export const runRequest = z.object(runShape).strict();
 // 会話の保存・再開に関する入力。子制御だけが使い、実行（Runner）の固定スキーマには含めない。
 export const conversationShape = {
+  interactive: z.boolean().optional().describe("開始時にtrueで子からの質問を親が受け、answer_agentで回答する。Codex/Claudeのfull-access専用。保存・分岐時も引き継ぐ。既定false"),
   persist: z.boolean().optional().describe("会話を保存し、子の異常終了・自動解放・サーバー再起動の後も同じconversation_idで続ける。full-accessのCodex/Claude専用。既定は保存しない（履歴は実行先CLIの会話記録に残る）"),
   label: z.string().min(1).max(200).optional().describe("会話の目印。再起動後にlist_agentsで見分けるための短い名前（本文・秘密を書かない）"),
   fork_session_id: z.string().uuid().optional().describe("実行先CLI自身の会話ID（Codexのthread/session ID、Claudeのsession ID）から分岐して新しい会話を始める。元の会話は変更しない"),
@@ -70,13 +73,13 @@ export const commandRequest = z.object({
   provider: identifier.optional(), model: identifier.optional(), effort: identifier.optional(),
   cwd: runShape.cwd, permission: z.literal("full-access").optional(),
   timeout_ms: runShape.timeout_ms, include_details: runShape.include_details, notify_progress: runShape.notify_progress,
-  persist: conversationShape.persist, label: conversationShape.label,
+  persist: conversationShape.persist, label: conversationShape.label, interactive: conversationShape.interactive,
   background: z.boolean().optional().describe("trueならjobIdを即返し、wait_agents・get_agentで結果を取る。既定は完了を待つ"),
 }).strict();
 // run_brokered_agentは通常ツールの既定値から分離し、制限権限を必須にする。
 export const brokeredRequest = FEATURES.brokered ? z.object({ ...runShape,
   permission: z.enum(RESTRICTED_PERMISSIONS).describe("必須。brokered操作子の権限上限"),
-}).omit({ isolation: true }).strict() : null;
+}).omit({ isolation: true, images: true }).strict() : null;
 
 // 信頼する子にCLI標準制限を適用する。未対応のプロバイダーを無制限で起動しない。
 // これは外部OS隔離や、敵対的な子の認証・通信の封じ込めを保証するものではない。

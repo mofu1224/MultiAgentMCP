@@ -37,12 +37,18 @@ export async function startMockApi() {
     const url = req.url.split("?")[0];
     const messages = body.messages || body.input || [];
     const users = messages.filter(m => m.role === "user");
+    const images = users.flatMap(m => Array.isArray(m.content) ? m.content.flatMap(c =>
+      c.type === "image" ? [c.source?.data] : c.type === "input_image" ? [c.image_url?.split(",")[1]] : []) : []);
     // CLIは依頼の後にも環境情報のメッセージを足すため、直近の応答より後ろ全体を今回の依頼とみなす。
     const latest = messages.slice(messages.findLastIndex(m => m.role === "assistant") + 1).map(textOf).join("\n");
     const marks = [...new Set(messages.map(textOf).join("\n").match(/\bM\d+\b/g) || [])];
     const text = `MARKS:${marks.join(",")}`;
     // 取り消した依頼も履歴に残る（次の依頼と1つのメッセージにまとまることもある）ため、停止・遅延は最後の目印の直後の指定だけで判断する。
-    const mode = messages.map(textOf).join("\n").match(/\bM\d+\b(?: (?:HANG|SLOW|TOOL|BG|EDIT|FAIL_[A-Z]+)\b)?/g)?.at(-1).split(" ")[1];
+    const mode = messages.map(textOf).join("\n").match(/\bM\d+\b(?: (?:HANG|SLOW|TOOL|BG|EDIT|ASK|FAIL_[A-Z]+)\b)?/g)?.at(-1).split(" ")[1];
+    const ask = mode === "ASK" && !messages.some(m => m.type === "function_call_output" || m.type === "custom_tool_call_output" ||
+      (Array.isArray(m.content) && m.content.some(c => c.type === "tool_result")));
+    const question = { header: "Format", question: "Which format?", options: [
+      { label: "CSV", description: "Table" }, { label: "JSON", description: "Object" }] };
     const reject = api => {
       const [status, type, message, extra] = FAILURES[api][mode];
       requests.push({ api, model: body.model, latest, failed: mode });
@@ -62,7 +68,7 @@ export async function startMockApi() {
     if (url === "/v1/messages/count_tokens") return json({ input_tokens: 100 });
     if (url === "/v1/messages") {
       if (mode?.startsWith("FAIL_")) return reject("anthropic");
-      requests.push({ api: "anthropic", model: body.model, effort: body.output_config?.effort ?? null, latest });
+      requests.push({ api: "anthropic", model: body.model, effort: body.output_config?.effort ?? null, latest, images });
       const usage = { input_tokens: 10, cache_creation_input_tokens: 1000, cache_read_input_tokens: 1000 * (users.length - 1), output_tokens: 5 };
       const base = { id: `msg_${requests.length}`, type: "message", role: "assistant", model: body.model, stop_sequence: null };
       if (!body.stream) return json({ ...base, content: [{ type: "text", text }], stop_reason: "end_turn", usage });
@@ -75,6 +81,10 @@ export async function startMockApi() {
         event("message_stop", {});
       };
       event("message_start", { message: { ...base, content: [], stop_reason: null, usage } });
+      if (ask) {
+        toolCall("AskUserQuestion", { questions: [{ ...question, multiSelect: false }] });
+        return res.end();
+      }
       if (editing && body.tools?.some(t => t.name === "Write")) {
         toolCall("Write", { file_path: editing, content: "EDITED\n" });
         return res.end();
@@ -93,7 +103,7 @@ export async function startMockApi() {
     }
     if (url === "/v1/responses") {
       if (mode?.startsWith("FAIL_")) return reject("openai");
-      requests.push({ api: "openai", model: body.model, effort: body.reasoning?.effort ?? null, latest });
+      requests.push({ api: "openai", model: body.model, effort: body.reasoning?.effort ?? null, latest, images });
       res.writeHead(200, { "content-type": "text/event-stream" });
       const id = `resp_${requests.length}`, itemId = `msg_${requests.length}`;
       // 新しいモデルは、道具を名前空間つきのJavaScript実行（exec）1つにまとめて受け取る。
@@ -104,6 +114,13 @@ export async function startMockApi() {
           : `const r = await tools.exec_command({ cmd: ${JSON.stringify(TOOL_COMMAND)} }); text(JSON.stringify(r));` } : shell ? { type: "function_call", id: itemId, call_id: `call_${requests.length}`, name: shell, status: "completed",
         arguments: JSON.stringify({ [shell === "exec_command" ? "cmd" : "command"]: TOOL_COMMAND }) } : { type: "message", id: itemId, role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] };
       event("response.created", { response: { id } });
+      if (ask) {
+        const item = { type: "function_call", id: itemId, call_id: `call_${requests.length}`, name: "request_user_input", status: "completed",
+          arguments: JSON.stringify({ questions: [{ ...question, id: "format" }] }) };
+        event("response.output_item.done", { output_index: 0, item });
+        event("response.completed", { response: { id, status: "completed", output: [item] } });
+        return res.end();
+      }
       await pause();
       if (!shell && !code) {
         event("response.output_item.added", { output_index: 0, item: { ...item, content: [], status: "in_progress" } });

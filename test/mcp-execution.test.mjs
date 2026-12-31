@@ -180,7 +180,7 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
   const fixture = path.join(dir, "provider.mjs");
   writeFileSync(fixture, `export default id => ({
     id, type: "fixture",
-    capabilities: { tools: true, fileAccess: true, executionControl: "provider-native", jsonSchema: true, permissions: ["full-access", "read-only", "workspace-write"] },
+    capabilities: { tools: true, fileAccess: true, executionControl: "provider-native", jsonSchema: true, permissions: ["full-access", "read-only", "workspace-write"], session: { interactive: true } },
     available: async () => ({ ok: true }),
     listModels: async () => [{ id: "chosen", efforts: ["deep"] }],
     run: async () => ({ ok: false, error: "単発経路は使わない" }),
@@ -191,6 +191,9 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
         async turn({ turnId, prompt, onEvent }) {
           memory.push(prompt.includes("SECOND") ? "SECOND" : prompt.includes("FIRST") ? "FIRST" : "?");
           onEvent({ turnId, type: "turn_started" });
+          if (prompt.includes("QUESTION")) await new Promise(resolve => {
+            if (!onEvent({ turnId, type: "question", key: 1, items: [{ question: "Which?" }], respond: resolve })) resolve();
+          });
           if (prompt.includes("SLOW")) await new Promise(resolve => setTimeout(resolve, 600));
           onEvent({ turnId, type: "turn_completed" });
           if (prompt.includes("LONG_REPORT")) return { ok: true, text: "長い報告。".repeat(20000), effective: { permission } };
@@ -216,6 +219,18 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
       return JSON.parse(response.content[0].text);
     };
     const req = { provider: "fixture", model: "chosen", effort: "deep", cwd: dir, task: "FIRST" };
+    const parallel = await call("run_agents_parallel", { runs: ["QUESTION", "QUESTION"].map(task => ({ ...req, task, interactive: true })) });
+    assert.ok(parallel.results.some(r => r.inputRequest), JSON.stringify(parallel));
+    for (const { jobId, conversationId } of parallel.results) {
+      const wait = await call("wait_agents", { job_ids: [jobId], timeout_ms: 5000 });
+      const input = (await call("get_agent", { job_id: jobId })).inputRequest;
+      assert.equal(input.requestId, wait.inputRequests[0].requestId);
+      const answer = { job_id: jobId, request_id: input.requestId, answers: ["yes"] };
+      assert.ok((await call("answer_agent", { ...answer, decline: true })).error);
+      assert.ok((await call("answer_agent", answer)).answered);
+      assert.equal((await call("wait_agents", { job_ids: [jobId], include_results: true })).results[0].status, "succeeded");
+      await call("close_conversation", { conversation_id: conversationId });
+    }
     const first = await call("start_agent", req);
     assert.equal(first.mode, "native");
     const waited = await call("wait_agents", { job_ids: [first.jobId], timeout_ms: 5000 });
@@ -261,11 +276,11 @@ test("MCP経由: 省略時full-accessのnative会話を継続・待機・終了�
       const conflicting = await call("run_agent", { ...req, isolation: "brokered", permission: "full-access" });
       assert.equal(conflicting.status, "rejected");
       assert.match(conflicting.error, /brokered/);
-      assert.equal(toolNames.length, 22);
+      assert.equal(toolNames.length, 23);
     } else {
       // MXCが無いOSでは動かない機能を公開しない
       for (const name of ["run_brokered_agent", "run_isolated_code", "sandbox_status"]) assert.ok(!toolNames.includes(name), name);
-      assert.equal(toolNames.length, 19);
+      assert.equal(toolNames.length, 20);
       assert.ok((await call("run_agent", { ...req, isolation: "brokered", permission: "read-only" })).error, "isolationは入力項目にない");
       assert.match(client.getInstructions(), /このOS（\w+）で使えない機能: /);
       assert.equal((await call("get_policy")).fixedControl.brokeredIsolation, false);

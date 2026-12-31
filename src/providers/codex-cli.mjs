@@ -73,7 +73,7 @@ export default function create(id, cfg = {}) {
       inferenceBackend: "opencode-generate", jsonSchema: true, permissions: ["full-access", ...Object.keys(SANDBOX)],
       session: { adapter: "codex app-server", permissions: ["full-access"], nativeContinuation: true,
         modelSwitch: true, effortSwitch: true, persistence: "ephemeral（persist指定時だけ保存）",
-        resume: true, fork: true, steer: true, commands: CODEX_COMMANDS.map(c => c.name) } },
+        resume: true, fork: true, steer: true, interactive: true, images: true, commands: CODEX_COMMANDS.map(c => c.name) } },
     infer: opencodeInference,
     // full-access会話の継続用セッション。制限権限は下のrun（codex exec＋標準sandbox。WindowsはMXC）を維持する。
     openSession: opts => openCodexSession({ command, ...opts }),

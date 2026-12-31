@@ -5,13 +5,15 @@
 // Session:
 //   capabilities: { nativeContinuation, modelSwitch, effortSwitch, jsonSchema: "native"|"prompt-validated", persistence }
 //   effective:    開始時に実行先が報告した実効値（未報告の値は "unreported" と明示し、検証済みと偽らない）
-//   turn({ turnId, prompt, model, effort, jsonSchema, signal, interruptGraceMs, onEvent }) →
+//   turn({ turnId, prompt, images?, model, effort, jsonSchema, signal, interruptGraceMs, onEvent }) →
+//     images: [{ type: MIME, data: base64 }]（session.images対応先だけ）
 //     { ok, text, structured?, usage, modelUsed, effective, error?, failure?, changedFiles?, aborted?, broken? }
 //     ・changedFiles: 編集用の道具で変えたファイル（シェルのコマンドによる変更は分からない）
 //     ・failure: { kind, retryAt? } 実行先が構造化して報告した失敗の種類（src/failure.mjs）
 //     ・停止を確認してから解決する（解決まで共有枠を返さない）。
 //     ・onEvent({ turnId, type: "turn_started"|"item_completed"|"turn_completed"|"turn_aborted"|"error", ... })
 //       type: "activity" は今していること（tool・done・message・plan・retry。child-control/activity.mjs）。状態は変えない
+//       interactiveの会話では "question"（key, items, respond）を親が受理したらtrueを返す。撤回は "question_withdrawn"（key）。
 //     ・broken: 会話を継続できない理由（取消後に停止せず強制終了した、通信が壊れた等）
 //   close() → 子プロセスの終了を待つ。
 //   以下は対応する実行先だけが持つ（capabilities.sessionのresume・fork・steer・commandsで公開する）:

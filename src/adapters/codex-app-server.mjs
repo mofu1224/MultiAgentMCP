@@ -23,12 +23,12 @@ export function parseCodexMcpNames(stdout) {
 
 const DISABLED_FEATURES = ["plugins", "apps", "computer_use", "hooks"].flatMap(f => ["--disable", f]);
 
-export function buildAppServerArgs(mcpServers = []) {
+export function buildAppServerArgs(mcpServers = [], interactive = false) {
   // 承認は常に不要、内部のマルチエージェントは無効（子からの再委譲をしない）。
   // ユーザーのMCP（multi-agent自身・画面操作系を含む）・プラグイン・アプリ・画面操作・フック・通知は子へ持ち込まない
   // （restrictedの `codex exec --ignore-user-config`、Claudeの空MCPと同じ扱い）。
   return ["app-server", "-c", 'approval_policy="never"', "-c", "agents.enabled=false",
-    ...DISABLED_FEATURES, "-c", "notify=[]",
+    ...DISABLED_FEATURES, "-c", "notify=[]", ...(interactive ? ["-c", "features.default_mode_request_user_input=true"] : []),
     ...mcpServers.flatMap(name => {
       // -cのドット区切りは引用符を解釈しないため、名前はそのまま渡す。ドットを含む名前は無効化できないので起動しない。
       if (name.includes(".")) throw new Error(`Codexのユーザー設定のMCPサーバー「${name}」を子で無効化できません（名前にドットを含む）`);
@@ -110,7 +110,7 @@ export const STARTUP_TIMEOUT_MS = 60000;
  * usageBaseline: 再開する会話の、前回までの累計使用量（このターンの分を差分で求めるため）。
  */
 export async function openCodexSession({ command = "codex", prefixArgs = [], model, effort, cwd, permission, env, signal,
-  persist = false, resume = null, usageBaseline = null, startupTimeoutMs = STARTUP_TIMEOUT_MS }) {
+  persist = false, interactive = false, resume = null, usageBaseline = null, startupTimeoutMs = STARTUP_TIMEOUT_MS }) {
   if (permission !== "full-access") throw new Error("codex app-serverアダプターはfull-access会話専用です");
   const configured = await runProcess({ command, args: [...prefixArgs, ...DISABLED_FEATURES, "mcp", "list", "--json"],
     cwd, env, signal, timeoutMs: 15000 });
@@ -118,7 +118,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
     throw new Error("CodexのMCP設定を確認できないため子を起動しません");
   const mcpServers = parseCodexMcpNames(configured.stdout);
   signal?.throwIfAborted();
-  const proc = spawnLongLived({ command, args: [...prefixArgs, ...buildAppServerArgs(mcpServers)], cwd, env });
+  const proc = spawnLongLived({ command, args: [...prefixArgs, ...buildAppServerArgs(mcpServers, interactive)], cwd, env });
   let nextId = 1, closed = false, threadId = null, current = null, materialized = !!resume && !resume.fork, stderrTail = "", dead = null;
   // app-serverの使用量は会話全体の累計。最後に見た累計を覚え、ターンごとの使用量は差分で求める。
   let lastTotal = resume ? usageBaseline : {};
@@ -146,6 +146,33 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
     send({ id, method, params });
   });
 
+  function requestInput({ id, params }) {
+    const turn = current, items = params?.questions;
+    if (!interactive || !turn?.nativeId || turn.signal?.aborted || params?.threadId !== threadId || params.turnId !== turn.nativeId) return false;
+    if (!Array.isArray(items) || items.length > 8 || items.some(q => typeof q?.id !== "string" || !q.id || q.isSecret)
+      || new Set(items.map(q => q.id)).size !== items.length) return false;
+    return turn.onEvent?.({ turnId: turn.turnId, type: "question", key: id,
+      items: items.map(q => ({ question: q.question, header: q.header, options: q.options, allowOther: !!q.isOther || !q.options?.length })),
+      respond: values => {
+        if (current !== turn || turn.signal?.aborted || dead || closed) throw new Error("この質問は終了しました");
+        const answers = values ? Object.fromEntries(items.map((q, i) => [q.id, { answers: values[i] }])) : {};
+        send({ id, result: { answers } });
+      } });
+  }
+
+  function serverRequest(message) {
+    if (message.method === "item/tool/requestUserInput" && interactive) {
+      // turn/start応答と質問が同じ読取りに入る場合も、ターンIDの照合後に渡す。
+      if (current?.nativeId === null && message.params?.threadId === threadId) {
+        current.buffer.push(() => serverRequest(message));
+        return;
+      }
+      if (requestInput(message)) return;
+    }
+    // 未対応の要求（操作の承認等）は拒否する。
+    send({ id: message.id, error: { code: -32601, message: "multiagentmcp: server requests are not supported" } });
+  }
+
   const onNotification = (method, params) => {
     const native = params?.turnId ?? params?.turn?.id ?? null;
     if (params?.threadId && threadId && params.threadId !== threadId) { // 別スレッド（レビュー用の内部会話等）
@@ -162,7 +189,10 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
     // 圧縮・シェルの要求は応答でターンIDを返さないため、直後のturn/startedのIDをこのターンのものとして採用する。
     if (method === "turn/started" && native && current.adopt && current.nativeId === null && !nativeToOurs.has(native))
       current.adopt(native);
-    if (native && current.nativeId === null) { current.buffer.push([method, params]); return; }
+    if ((native || method === "serverRequest/resolved") && current.nativeId === null) {
+      current.buffer.push(() => onNotification(method, params));
+      return;
+    }
     const ours = native ? nativeToOurs.get(native) : current.turnId;
     const emit = event => current.onEvent?.({ turnId: ours ?? "unknown", ...event });
     if (native && native !== current.nativeId) {
@@ -171,6 +201,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
       return;
     }
     switch (method) {
+      case "serverRequest/resolved": emit({ type: "question_withdrawn", key: params.requestId }); break;
       case "turn/started": emit({ type: "turn_started" }); break;
       case "item/started": { const tool = codexTool(params.item); if (tool) emit({ type: "activity", tool }); break; }
       case "turn/plan/updated": emit({ type: "activity", plan: params.plan }); break;
@@ -237,8 +268,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
       if (message.error) entry.reject(new Error(message.error.message || JSON.stringify(message.error)));
       else entry.resolve(message.result);
     } else if (message.method && message.id !== undefined) {
-      // 承認neverのため承認要求は想定外。自動承認せず拒否を返す。
-      send({ id: message.id, error: { code: -32601, message: "multiagentmcp: server requests are not supported" } });
+      serverRequest(message);
     } else if (message.method) onNotification(message.method, message.params);
   });
 
@@ -293,7 +323,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
     let resolveEnded, rejectEnded;
     const ended = new Promise((resolve, reject) => { resolveEnded = resolve; rejectEnded = reject; });
     ended.catch(() => {}); // turn/start応答前に終了した場合も未処理のrejectionを作らない
-    current = { turnId, nativeId: null, buffer: [], onEvent, lastMessage: "", usage: {}, baseTotal: lastTotal, context: null, errors: [], errorInfo: null, retries: 0, changed: new Set(),
+    current = { turnId, signal: turnSignal, nativeId: null, buffer: [], onEvent, lastMessage: "", usage: {}, baseTotal: lastTotal, context: null, errors: [], errorInfo: null, retries: 0, changed: new Set(),
       shell: null, toolUsage: { shellCalls: 0, successfulShellCalls: 0 }, resolve: resolveEnded, reject: rejectEnded };
     const state = current;
     const identify = nativeId => {
@@ -302,7 +332,7 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
       // 遅延通知の識別に直前のターンだけ残し、長寿命会話で対応表を増やし続けない。
       if (nativeToOurs.size >= 2) nativeToOurs.delete(nativeToOurs.keys().next().value);
       nativeToOurs.set(nativeId, turnId);
-      for (const [method, params] of state.buffer.splice(0)) onNotification(method, params);
+      for (const deliver of state.buffer.splice(0)) deliver();
     };
     const startTurn = async () => {
       if (adopt) {
@@ -363,7 +393,8 @@ export async function openCodexSession({ command = "codex", prefixArgs = [], mod
     get usageBaseline() { return lastTotal; },
     get checkpoint() { return checkpoint; },
     async turn(opts) {
-      return runTurn(opts, () => request("turn/start", { threadId, input: [textInput(opts.prompt)],
+      const images = (opts.images || []).map(({ type, data }) => ({ type: "image", url: `data:${type};base64,${data}` }));
+      return runTurn(opts, () => request("turn/start", { threadId, input: [...images, textInput(opts.prompt)],
         model: opts.model, ...(opts.effort && { effort: opts.effort }), ...(opts.jsonSchema && { outputSchema: opts.jsonSchema }) }));
     },
     /** 実行中のターンへ追加の指示を渡す（中断しない）。ターンが終わっていれば受け付けず例外を返す。 */

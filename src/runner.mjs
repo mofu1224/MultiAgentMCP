@@ -1,6 +1,6 @@
 // サブエージェント実行：検証 → 再帰・ループ・権限・範囲チェック → 実行 → 構造化結果と記録。
 import { randomUUID, createHash } from "node:crypto";
-import { readFileSync, statSync, realpathSync } from "node:fs";
+import { readFileSync, statSync, realpathSync, openSync, closeSync, fstatSync, readSync, constants } from "node:fs";
 import path from "node:path";
 import { loadAllowlist, allowedEntry } from "./allowlist.mjs";
 import Ajv from "ajv";
@@ -156,7 +156,9 @@ export class Runner {
       warnings.push("Claudeのファイルツールはrestrictedで制限し、シェルは専用MXC実行器へ委譲します。Claude CLIプロセス自体は信頼境界の内側です");
     if (provider.type === "agy-cli" && isolation === "provider-native")
       warnings.push("agyのread-onlyはCLIの権限規則（書込み・コマンド・MCPツール・ブラウザ操作の拒否）による制限です。ファイル読取とWeb取得は制限せず、OS隔離ではありません");
-    if (req.files?.length && !P.allowedCwdRoots.length) return { error: "ファイル転送にはallowedCwdRootsの明示設定が必要です" };
+    if ((req.files?.length || req.images) && !P.allowedCwdRoots.length) return { error: "ファイル転送にはallowedCwdRootsの明示設定が必要です" };
+    if (req.images && (isolation !== "full-access" || !provider.capabilities.session?.images || !provider.openSession))
+      return { error: "imagesは画像入力に対応するfull-accessのnative会話だけで使えます" };
 
     const timeoutMs = Math.min(req.timeout_ms || P.defaultTimeoutMs, P.maxTimeoutMs, CONTROL.maxTimeoutMs);
     const prompt = this.buildPrompt(req, warnings, history);
@@ -223,6 +225,9 @@ export class Runner {
       if (signal?.aborted) return cancelled();
       queueSignal.throwIfAborted();
       v.timeoutMs = Math.min(v.timeoutMs, Math.max(1, deadline - Date.now()));
+      // 共有枠を取って再検証した後にだけ読み込む。1枚でも欠けたまま子に判断させない。
+      if (req.images && !execute) return reject({ error: "imagesにはnative会話が必要です" });
+      const images = req.images && readImages(req.images, v.cwd, this.cfg.policy);
       const started = Date.now(), startedAt = new Date(started).toISOString();
       onPrepared?.(v.prompt);
       onProgress?.({ stage: "running" });
@@ -235,6 +240,7 @@ export class Runner {
       let res;
       try {
         const execution = { model: v.model, effort: v.effort, prompt: v.prompt, cwd: v.cwd,
+          ...(images && { images }),
           permission: v.permission, timeoutMs: v.timeoutMs, jsonSchema: req.json_schema,
           env: { ...this.hiddenEnv, [ENV_DEPTH]: "1", [ENV_ROOT]: v.rootId, [ENV_PARENT]: runId, [ENV_CHAIN]: "[]" },
           signal: executionSignal, onProgress };
@@ -315,6 +321,39 @@ function compileSchema(schema) {
 }
 function hash(s) { return createHash("sha256").update(s).digest("hex").slice(0, 16); }
 function safeJson(s) { try { return s ? JSON.parse(s) : null; } catch { return null; } }
+function readImages(files, cwd, policy) {
+  let remaining = 4 * 1024 * 1024;
+  return files.map((file, i) => {
+    const label = `画像${i + 1}`;
+    const fp = realpathSync(path.resolve(cwd, file));
+    if (!withinRoots(fp, policy.allowedCwdRoots)) throw new Error(`${label}が許可範囲外です`);
+    const st = statSync(fp);
+    if (!st.isFile()) throw new Error(`${label}が通常ファイルではありません`);
+    if (st.size > Math.min(remaining, policy.maxFileBytes)) throw new Error(`${label}がサイズ上限を超えます`);
+    // 検査後の差し替えを検出し、読取り中に増えた分を際限なく取り込まない。
+    const fd = openSync(fp, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let bytes;
+    try {
+      const opened = fstatSync(fd);
+      if (!opened.isFile() || opened.dev !== st.dev || opened.ino !== st.ino || opened.size !== st.size)
+        throw new Error(`${label}が変更されました`);
+      bytes = Buffer.alloc(st.size);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const n = readSync(fd, bytes, offset, bytes.length - offset, null);
+        if (!n) throw new Error(`${label}のサイズが変わりました`);
+        offset += n;
+      }
+      if (fstatSync(fd).size !== st.size) throw new Error(`${label}のサイズが変わりました`);
+    } finally { closeSync(fd); }
+    remaining -= bytes.length;
+    const header = bytes.subarray(0, 8).toString("hex");
+    const type = header === "89504e470d0a1a0a" ? "image/png" : header.startsWith("ffd8ff") ? "image/jpeg" : null;
+    if (!type) throw new Error(`${label}はPNGまたはJPEGで指定してください`);
+    return { type, data: bytes.toString("base64") };
+  });
+}
+
 function withinRoots(p, roots) {
   if (!roots?.length) return true;
   const norm = (x) => (process.platform === "win32" ? path.resolve(x).toLowerCase() : path.resolve(x));

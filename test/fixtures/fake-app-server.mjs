@@ -42,6 +42,11 @@ const nextTurn = () => {
 readline.createInterface({ input: process.stdin }).on("line", line => {
   const msg = JSON.parse(line);
   const { id, method, params } = msg;
+  if (!method && id === 0 && active) {
+    const text = JSON.stringify(msg.result ?? msg.error);
+    out({ method: "item/completed", params: { threadId: thread.id, turnId: active.id, item: { type: "agentMessage", text } } });
+    return finish(active.id, "completed");
+  }
   const fail = message => out({ id, error: { code: -32600, message } });
   if (method === "initialize") return process.env.FAKE_SILENT_INIT ? undefined : out({ id, result: { userAgent: "fake" } });
   if (method === "initialized") return;
@@ -114,12 +119,22 @@ readline.createInterface({ input: process.stdin }).on("line", line => {
 
 function startTurn(id, params) {
   const previous = lastTurnId, turnId = nextTurn();
-  const text = params.input.map(i => i.type === "skill" ? `[skill:${i.path}]` : i.text).join("");
-  out({ id, result: { turn: { id: turnId, status: "inProgress", items: [] } } });
+  const text = params.input.map(i => i.type === "skill" ? `[skill:${i.path}]` : i.type === "image" ? i.url : i.text).join("");
+  const started = { id, result: { turn: { id: turnId, status: "inProgress", items: [] } } };
+  if (!text.includes("EARLY_ASK_PARENT")) out(started);
   if (previous) out({ method: "turn/completed", params: { threadId: thread.id, turn: { id: previous, status: "completed", items: [] } } });
   out({ method: "turn/started", params: { threadId: thread.id, turn: { id: turnId } } });
   active = { id: turnId, ignore: text.includes("IGNORE"), steers: [] };
   memory.push(text);
+  if (text.includes("ASK_PARENT")) {
+    out({ id: 0, method: text.includes("APPROVAL") ? "item/commandExecution/requestApproval" : "item/tool/requestUserInput",
+      params: { threadId: thread.id, turnId, questions: [{ id: "format", header: "Format", question: "Which format?",
+        options: [{ label: "CSV", description: "Table" }, { label: "JSON", description: "Object" }],
+        isOther: false, isSecret: text.includes("SECRET") }] } });
+    if (text.includes("EARLY_ASK_PARENT")) out(started);
+    if (text.includes("WITHDRAW")) out({ method: "serverRequest/resolved", params: { threadId: thread.id, requestId: 0 } });
+    return;
+  }
   if (text.includes("DIE_NOW")) { save(); process.exit(3); } // 応答前に異常終了する
   if (text.includes("HANG") || text.includes("IGNORE")) { memory.pop(); return; }
   const [, failure] = text.match(/FAIL:(\S+)/) || []; // 実CLIと同じ形（error通知＋失敗したturn/completed）で失敗させる
