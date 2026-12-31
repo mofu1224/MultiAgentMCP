@@ -72,7 +72,7 @@ export default function create(id, cfg = {}) {
       permissions: FEATURES.claudeRestricted ? ["full-access", "read-only", "workspace-write"] : ["full-access"],
       session: { adapter: "claude stream-json", permissions: ["full-access"], nativeContinuation: true,
         modelSwitch: true, effortSwitch: true, persistence: "none（persist指定時だけ保存）", jsonSchema: "prompt-validated",
-        resume: true, fork: true, steer: true, commands: "dynamic（list_agent_commandsで取得）" } },
+        resume: true, fork: true, steer: true, interactive: true, images: true, commands: "dynamic（list_agent_commandsで取得）" } },
     infer: req => claudeInference(req, command),
     // full-access会話の継続用セッション。制限権限（restricted＋専用MXCシェル）は下のrunを維持する。
     openSession: opts => openClaudeSession({ command, ...opts }),

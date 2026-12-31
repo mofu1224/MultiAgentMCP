@@ -143,9 +143,10 @@ server.registerTool("run_agents_parallel", {
   inputSchema: z.object({ runs: z.array(agentRequest).min(1).max(10) }).strict(),
 }, safe(async ({ runs }, extra) => {
   const onProgress = progress(extra);
+  const group = new AbortController();
   // 1件の受付失敗で他の実行結果を失わないよう、全件の結果またはエラーを順に返す。
   const settled = await Promise.allSettled(runs.map(async r => agentResult(
-    await agents.run(r, { signal: extra?.signal, detachAfterMs: hostLimitMs(), ...(r.notify_progress && { onProgress }) }), r,
+    await agents.run(r, { group, signal: extra?.signal, detachAfterMs: hostLimitMs(), ...(r.notify_progress && { onProgress }) }), r,
   )));
   return reply({ results: settled.map(s => s.status === "fulfilled" ? fitOutput(s.value, { maxBytes: outputBudget(runs.length) }) : { status: "rejected", error: s.reason?.message || String(s.reason) }) });
 }));
@@ -160,6 +161,16 @@ server.registerTool("send_agent_message", {
   inputSchema: runRequest.extend({ conversation_id: z.string().uuid(), label: conversationShape.label,
     provider: runShape.provider.optional().describe("省略時は会話のもの（変更不可）") }),
 }, safe(async args => reply(agents.start(agents.continueRequest(args)))));
+
+server.registerTool("answer_agent", {
+  description: "子の質問（inputRequest）に回答し、同じジョブを続ける。回答は質問順に1件ずつ。辞退はdecline:true。権限や操作の承認には使えない。秘密を送らず、依頼の範囲を超える判断は利用者に確認する。",
+  inputSchema: z.object({
+    job_id: z.string().uuid(), request_id: z.string().uuid().describe("現在の質問のrequestId。回答は1回だけ"),
+    answers: z.array(z.union([z.string().min(1).max(4000), z.array(z.string().min(1).max(4000)).min(1).max(20)])).min(1).max(8)
+      .optional().describe("各質問に選択肢のラベルか自由記述。複数選択はその質問の位置にラベルの配列を指定する"),
+    decline: z.boolean().optional().describe("trueならanswersを省略して質問を辞退する。ジョブの中止はcancel_agent"),
+  }).strict(),
+}, safe(async ({ job_id, request_id, ...options }) => reply(agents.answer(job_id, request_id, options))));
 
 server.registerTool("steer_agent", {
   description: "実行中の子へ、中断せずに追加の指示を渡す（方針の修正・情報の追加）。結果は同じjobIdにまとまる。Codex/Claudeのfull-access会話だけ対応。終わったジョブにはsend_agent_messageを使う",
@@ -187,11 +198,11 @@ server.registerTool("run_agent_command", {
 }));
 
 server.registerTool("wait_agents", {
-  description: "指定ジョブ（省略時は任意のジョブ）が終了するまで待つ。timeout_msは最小値未満を最小値へ補正し、最大値超過は拒否する。期限到達時はtimedOut=trueと、実行中のジョブが今していること（jobs[].activity）を返す。job_ids省略時に実行中のバックグラウンドジョブも未読通知も無ければ待たずにidle=trueで戻る。終了通知（jobId/状態のみ）を返す。まとめて待つ場合はwait_for:all、結果も一度に受け取る場合はinclude_results:true",
+  description: "指定ジョブ（省略時は任意）の完了または質問を待つ。inputRequestsがあればanswer_agentで回答し、同じジョブを再び待つ。timeout_msは最小値未満を最小値へ補正し、最大値超過は拒否する。期限到達時はtimedOut=trueとjobs[].activityを返す。job_ids省略時に実行中のバックグラウンドジョブも未読通知も無ければidle=trueで戻る。まとめて待つ場合はwait_for:all、結果も受け取る場合はinclude_results:true",
   inputSchema: {
     job_ids: z.array(z.string().uuid()).max(20).optional(),
     timeout_ms: z.number().int().positive().optional(),
-    wait_for: z.enum(["any", "all"]).optional().describe("any=どれか1件が終わったら戻る（既定）。all=対象が全て終わるまで待つ"),
+    wait_for: z.enum(["any", "all"]).optional().describe("any=どれか1件が終わったら戻る（既定）。all=全て終わるまで待つ。どちらも回答待ちの質問が届くとinputRequestsを返す"),
     include_results: z.boolean().optional().describe("終わったジョブの最終結果もresultsで返す（get_agentの呼出しを省ける）。既定false"),
   },
 }, safe(async ({ include_results, ...args }, extra) => {

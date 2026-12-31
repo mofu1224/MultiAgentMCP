@@ -14,7 +14,7 @@ import { awaitTurn, lineReader, cancelledBeforeInput } from "./session.mjs";
 import { sameClaudeModel } from "../providers/claude-models.mjs";
 
 /** resume: { id, fork, at }（atは分岐する位置のメッセージID）。persistで新しく作る会話（分岐を含む）はsessionIdを先に決め、応答前に落ちても追跡できるようにする。 */
-export function buildClaudeStreamArgs({ model, effort, persist = false, sessionId, resume = null }) {
+export function buildClaudeStreamArgs({ model, effort, persist = false, interactive = false, sessionId, resume = null }) {
   const args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages",
     ...(persist ? [] : ["--no-session-persistence"]),
     ...(resume ? ["--resume", resume.id, ...(resume.fork ? ["--fork-session"] : []),
@@ -22,6 +22,7 @@ export function buildClaudeStreamArgs({ model, effort, persist = false, sessionI
     ...(persist && sessionId && (!resume || resume.fork) ? ["--session-id", sessionId] : []),
     "--dangerously-skip-permissions", "--permission-mode", "bypassPermissions",
     // 子から別のMCP（このMultiAgentMCPを含む）へ再委譲しない。標準ツールは既定のまま使う。
+    ...(interactive ? ["--permission-prompt-tool", "stdio"] : []),
     "--strict-mcp-config", "--mcp-config", JSON.stringify({ mcpServers: {} }),
     "--model", model];
   if (effort) args.push("--effort", effort);
@@ -56,10 +57,10 @@ function addUsage(a, b) {
 }
 
 export async function openClaudeSession({ command = "claude", prefixArgs = [], model, effort, cwd, permission, env, signal,
-  persist = false, resume = null, usageBaseline = null, startupTimeoutMs = 60000 }) {
+  persist = false, interactive = false, resume = null, usageBaseline = null, startupTimeoutMs = 60000 }) {
   if (permission !== "full-access") throw new Error("Claude stream-jsonアダプターはfull-access会話専用です");
   const plannedId = persist && (!resume || resume.fork) ? randomUUID() : null;
-  const proc = spawnLongLived({ command, args: [...prefixArgs, ...buildClaudeStreamArgs({ model, effort, persist, resume, sessionId: plannedId })], cwd, env });
+  const proc = spawnLongLived({ command, args: [...prefixArgs, ...buildClaudeStreamArgs({ model, effort, persist, interactive, resume, sessionId: plannedId })], cwd, env });
   let closed = false, current = null, init = null, stderrTail = "", activeModel = model, activeEffort = effort, dead = null;
   let nativeId = resume && !resume.fork ? resume.id : null, commands = null;
   let lifecycleSeen = false, replaySeen = false;
@@ -116,9 +117,30 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
     if (state === "cancelled" && !current.steers.size && current.held && !current.running) current.finish(current.held);
   };
 
+  // Claudeの質問は権限照会と同じ経路で届く。質問専用ツール以外にallowを返さない。
+  function handleRequest({ request_id, request }) {
+    const turn = current, items = request?.input?.questions;
+    const reply = response => send({ type: "control_response", response: { subtype: "success", request_id, response } });
+    const deny = () => reply({ behavior: "deny", message: "No input provided by the parent." });
+    if (!interactive || !turn?.verified || turn.mismatch || turn.interrupted || turn.signal?.aborted
+      || request?.subtype !== "can_use_tool" || request.tool_name !== "AskUserQuestion" || !request.tool_use_id
+      || !turn.askTools.delete(request.tool_use_id) || !Array.isArray(items) || items.length > 8
+      || new Set(items.map(q => q?.question)).size !== items.length) return deny();
+    const accepted = turn.onEvent?.({ turnId: turn.turnId, type: "question", key: request_id, items,
+      respond: values => {
+        if (current !== turn || turn.signal?.aborted || closed || dead) throw new Error("この質問は終了しました");
+        if (!values) return deny();
+        const answers = Object.fromEntries(items.map((q, i) => [q.question, values[i].join(", ")]));
+        reply({ behavior: "allow", updatedInput: { questions: items, answers } });
+      } });
+    if (!accepted) deny();
+  }
+
   lineReader(proc.child.stdout, line => {
     let ev;
     try { ev = JSON.parse(line); } catch { return; }
+    if (ev.type === "control_request") return handleRequest(ev);
+    if (ev.type === "control_cancel_request") return current?.onEvent?.({ type: "question_withdrawn", turnId: current.turnId, key: ev.request_id });
     if (ev.type === "control_response") { controls.get(ev.response?.request_id)?.(ev.response); return; }
     if (ev.type === "command_lifecycle") { lifecycleSeen = true; consumed(ev.command_uuid, ev.state); return; }
     if (ev.type === "rate_limit_event") { rateLimit = ev.rate_limit_info || rateLimit; return; }
@@ -156,6 +178,8 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
       attempt: ev.attempt, maxAttempts: ev.max_retries, delayMs: ev.retry_delay_ms, resetsAt: isoTime(ev.usage_limit?.resets_at) } });
     const blocks = Array.isArray(ev.message?.content) ? ev.message.content : [];
     for (const block of blocks) {
+      if (ev.type === "assistant" && !ev.parent_tool_use_id && block.type === "tool_use" && block.name === "AskUserQuestion")
+        current.askTools.add(block.id);
       if (block.type === "tool_use" && ["Bash", "PowerShell"].includes(block.name)) current.shell.add(block.id);
       const target = block.type === "tool_use" && EDIT_TOOLS.has(block.name) && (block.input?.file_path || block.input?.notebook_path);
       if (target) current.edits.set(block.id, target);
@@ -267,7 +291,7 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
     let resolveEnded, rejectEnded;
     const ended = new Promise((resolve, reject) => { resolveEnded = resolve; rejectEnded = reject; });
     // 毎ターンのinit応答で実効モデル・権限を照合する（切替後も要求どおりかを確認）。
-    current = { turnId, uuid: randomUUID(), model: activeModel, onEvent, isCommand, acked: false, running: false, steers: new Set(), held: null,
+    current = { turnId, signal, askTools: new Set(), uuid: randomUUID(), model: activeModel, onEvent, isCommand, acked: false, running: false, steers: new Set(), held: null,
       verified: false, interrupted: false, mismatch: null, compacted: null, compactError: null, errorCategory: null, usedTokens: 0, shell: new Set(), edits: new Map(), changed: new Set(),
       toolUsage: { shellCalls: 0, successfulShellCalls: 0 }, resolve: resolveEnded, reject: rejectEnded };
     const state = current;
@@ -323,7 +347,12 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
     get previousIds() { return [...previousIds]; },
     get checkpoint() { return checkpoint; },
     get usageBaseline() { return lastCost === null ? null : { costUsd: lastCost }; },
-    async turn(opts) { return runTurn(opts, withSchemaInstruction(opts.prompt, opts.jsonSchema)); },
+    async turn(opts) {
+      const text = withSchemaInstruction(opts.prompt, opts.jsonSchema);
+      return runTurn(opts, opts.images ? [...opts.images.map(({ type, data }) => ({
+        type: "image", source: { type: "base64", media_type: type, data },
+      })), { type: "text", text }] : text);
+    },
     /**
      * 実行中のターンへ追加の指示を渡す（中断しない）。ツール実行の合間なら同じ応答に反映され、
      * 応答の生成中なら直後に続けて実行される。どちらも同じターンの結果にまとめる。

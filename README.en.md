@@ -101,6 +101,7 @@ Native full-access conversations use one persistent CLI process per conversation
 | `start_agent`, `get_agent`, `list_agents`, `wait_agents` | Background jobs and final results |
 | `send_agent_message`, `cancel_agent`, `close_conversation` | Continue, cancel, and close |
 | `steer_agent` | Add instructions to a running turn without interrupting it |
+| `answer_agent` | Answer or decline a child's question and continue the same job |
 | `fork_conversation` | Branch a conversation at its current point |
 | `list_agent_commands`, `run_agent_command` | Run the child harness's own commands (compact, review, context, skills, ...) |
 | `run_agent`, `run_agents_parallel` | Synchronous execution |
@@ -109,6 +110,15 @@ Native full-access conversations use one persistent CLI process per conversation
 | `get_run`, `usage_summary` | Local execution metadata |
 
 Results omit progress and execution details by default. Use `include_events: true` on `get_agent` for diagnostics, and `include_details: true` for execution metadata. Failed results carry `errorKind` (for example `usage_limit`, `auth`, `context_full`) and, when known, `retryAt`. Parallel calls return a result or error per input, preserving other results when one submission fails.
+
+### Questions and image attachments
+
+Both features are available for full-access Codex and Claude Code sessions.
+
+- Start with `interactive: true` to handle `request_user_input` or `AskUserQuestion`. `wait_agents` returns `inputRequests` even with `wait_for: "all"`. Synchronous calls return early with `inputRequest`; other parallel jobs keep running. Look for `needsInput` in `list_agents` and retrieve the current request with `get_agent`.
+- Call `answer_agent` with `job_id`, `request_id` (the current `requestId`), and `answers` in question order, e.g. `["CSV", ["Name", "Amount"]]`. Check `multiSelect` and `allowOther`. To decline, omit `answers` and set `decline: true`. Wait again on the same job. The original timeout and execution slot still apply. Saved sessions and forks inherit the setting, but pending requests expire on restart.
+- Only decide within the user's instructions. Never send secrets or substitute an answer for user approval. Tool permission requests cannot be approved through this channel. Use `send_agent_message` for a question in a completed text response.
+- Attach images to a new or continued turn with `images: ["before.png", "after.jpg"]` and a vision-capable model. Paths resolve from `cwd`. Each file must resolve inside an explicit `policy.allowedCwdRoots` entry, have a PNG or JPEG signature and fit `policy.maxFileBytes` (default 200,000 bytes). Limit: four files and 4 MiB total. A failed check rejects the request. Review images before sending them to a model. CLI history may contain images and answers when `persist` is enabled.
 
 ### Saved conversations, steering, commands, and cache
 

@@ -2,6 +2,7 @@
 export function agentResult(result, { include_details = false } = {}) {
   if (include_details) return { ...result };
   const compact = {};
+  if (result.inputRequest) compact.inputRequest = result.inputRequest;
   for (const key of ["runId", "jobId", "conversationId", "status", "error", "errorKind", "retryAt", "warnings", "knownModels", "supportedEfforts", "resumed", "resumable", "changedFiles", "changedFilesTotal", "backgroundTasks", "followUps", "activity", "message"])
     if (result[key] !== undefined) compact[key] = result[key];
   if (result.structured !== undefined) compact.structured = result.structured;
@@ -22,6 +23,7 @@ export function agentState(state, options = {}) {
     compact.lastSequence = state.lastSequence;
   }
   if (state.activity) compact.activity = state.activity;
+  if (state.inputRequest) compact.inputRequest = state.inputRequest;
   if (state.result) compact.result = agentResult(state.result, options);
   return compact;
 }

@@ -37,7 +37,8 @@ async function check(provider, api) {
   Object.assign(env, { HOME: home, USERPROFILE: home, CODEX_HOME: codexHome, CLAUDE_CONFIG_DIR: claudeHome,
     ANTHROPIC_API_KEY: "offline-test", ANTHROPIC_BASE_URL: api.url, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", IS_SANDBOX: "1",
     MAMCP_CONFIG: config, MAMCP_ALLOWLIST: allow, NO_PROXY: "127.0.0.1", no_proxy: "127.0.0.1" });
-  writeFileSync(config, JSON.stringify({ providers: Object.fromEntries(["codex", "claude", "agy"].filter(p => p !== provider).map(p => [p, { enabled: false }])), dataDir: path.join(dir, "data") }));
+  writeFileSync(config, JSON.stringify({ providers: Object.fromEntries(["codex", "claude", "agy"].filter(p => p !== provider).map(p => [p, { enabled: false }])),
+    dataDir: path.join(dir, "data"), policy: { allowedCwdRoots: [cwd] } }));
   const connect = async () => {
     const client = new Client({ name: "cli-offline", version: "1" });
     const transport = new StdioClientTransport({ command: process.execPath, args: [path.resolve(import.meta.dirname, "../src/server.mjs")], env, cwd });
@@ -59,6 +60,22 @@ async function check(provider, api) {
     const other = listed.models.find(m => m.id !== model.id && m.efforts?.includes("low"));
     writeFileSync(allow, JSON.stringify({ providers: { [provider]: { models: Object.fromEntries([model, other].filter(Boolean).map(m => [m.id, { efforts: "*" }])) } } }));
     const base = { provider, model: model.id, effort: "low", cwd };
+    const asked = await mcp.call("run_agent", { ...base, task: "M42 ASK", interactive: true, timeout_ms: 20000 });
+    assert.equal(asked.inputRequest?.questions[0].question, "Which format?", JSON.stringify(asked));
+    const answer = await mcp.call("answer_agent", { job_id: asked.jobId, request_id: asked.inputRequest.requestId, answers: ["CSV"] });
+    assert.equal(answer.answered, true, JSON.stringify(answer));
+    const done = await mcp.call("wait_agents", { job_ids: [asked.jobId], include_results: true, timeout_ms: 20000 });
+    assert.equal(done.results[0]?.status, "succeeded", JSON.stringify(done));
+    assert.match(api.requests.at(-1).latest, /CSV/, "CLIが親の回答を同じターンへ反映する");
+    step("子の質問を親が受け取り、回答後に同じジョブで完了");
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    writeFileSync(path.join(cwd, "pixel.png"), Buffer.from(png, "base64"));
+    const pic = await mcp.call("send_agent_message", { ...base, conversation_id: asked.conversationId, task: "M43", images: ["pixel.png"] });
+    const sent = await mcp.call("wait_agents", { job_ids: [pic.jobId], include_results: true, timeout_ms: 20000 });
+    assert.equal(sent.results[0]?.status, "succeeded", JSON.stringify(sent));
+    assert.deepEqual(api.requests.at(-1).images, [png]);
+    await mcp.call("close_conversation", { conversation_id: asked.conversationId });
+    step("継続時に画像を添付し、モデルAPIまで届くことを確認");
     const run = async (task, extra = {}) => {
       const r = await mcp.call("run_agent", { ...base, task, include_details: true, ...extra });
       assert.equal(r.status, "succeeded", `${task}: ${r.error}`);

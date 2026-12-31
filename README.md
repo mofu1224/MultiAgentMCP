@@ -92,6 +92,7 @@ cd MultiAgentMCP
 | `wait_agents` | 指定ジョブ（省略時は未読の非同期完了通知）の終了待ち。timeoutは最小値未満を補正、最大値超過は拒否。`wait_for: "all"` で対象が全て終わるまで待ち、`include_results: true` で最終結果も同時に受け取る。期限切れでは実行中のジョブが今していること（`activity`）を返す。指定なしで実行中のバックグラウンドジョブも未読通知も無ければ待たずに `idle: true` で戻る |
 | `send_agent_message` | 完了した会話へ追加入力。毎回モデル・Effort・権限を再検証 |
 | `steer_agent` | 実行中の子へ、中断せずに追加の指示を渡す（Codex・Claudeのfull-access会話） |
+| `answer_agent` | 子から届いた質問に回答するか、回答を辞退して同じジョブを続ける |
 | `fork_conversation` | 会話をその時点で分岐する（生成なし。native会話は `persist: true` のものだけ） |
 | `list_agent_commands` / `run_agent_command` | 子のハーネスのコマンド一覧／実行（圧縮・レビュー・文脈量・スキル等） |
 | `cancel_agent` / `close_conversation` | 取消要求（停止確認まで枠を保持）／会話の終了（native会話は子プロセス終了を待つ。保存した会話は残り、`delete_saved: true` で会話記録ごと消す） |
@@ -134,6 +135,23 @@ cd MultiAgentMCP
 - 取消は要求受付と終了を区別し、`get_agent` / `wait_agents` で確定状態を確認する。共有枠は停止確認後に返す。完了会話は `close_conversation` で閉じる。メモリ保持は最大100ジョブ（`policy.maxRetainedJobs`、超えたら終わったものから古い順に破棄）。
 - ジョブ状態: `accepted → queued → running → (cancelling) → succeeded / failed / cancelled / timeout`、検証拒否は `rejected`。子の状態（`agentStatus`）はCodex由来の `pending_init / running / interrupted / completed / errored / shutdown`。
 - 利用ルールは `PARENT_GUIDE.md` をMCP初期化のinstructionsとしてホストへ自動提供する。
+
+### 子の質問に答える
+
+Codex・Claude Codeの `full-access` 会話を始めるときに `interactive: true` を指定する。既定は無効。子が専用ツール（Codexの `request_user_input`、Claudeの `AskUserQuestion`）で質問すると、親は同じジョブのまま回答できる。通常の文章で返ってきた質問には、完了後に `send_agent_message` で答える。
+
+1. `wait_agents` は `wait_for: "all"` でも質問が届くと `inputRequests` を返す。同期実行では結果の `inputRequest` を見る。並列実行は他のジョブも止めずに親へ制御を返す。`list_agents` で `needsInput: true` のジョブを探し、`get_agent` で質問を読み直せる。
+2. `answer_agent` に `job_id` と `request_id`（質問の `requestId`）を指定する。`answers` は質問順の配列。例えば、1問目で形式を1つ、2問目で列を2つ選ぶなら `["CSV", ["名前", "金額"]]`。`multiSelect` が複数選択の可否、`allowOther` が自由記述の可否を示す。辞退は `answers` を省略して `decline: true`。
+3. 同じ `job_id` を `wait_agents` で再び待つ。回答は1回限り。撤回・取消・終了後は無効。質問中も実行枠を使い、`timeout_ms` の期限は延びない。会話の保存・分岐で対話設定を引き継ぐが、未回答の要求は再起動後に復元できない。
+
+親が決められるのは依頼の範囲内だけ。公開・課金・削除などに必要な利用者の承認を代行しない。CLIの操作許可要求は `answer_agent` で承認できない。
+
+### 画像を添付する
+
+画像対応モデルを使うCodex・Claude Codeの `full-access` 会話では、開始時や `send_agent_message` で `images: ["before.png", "after.jpg"]` のように指定できる。`interactive` の指定は不要。画像をモデルに送るため、個人情報や秘密が写っていないか確認する。
+
+- `policy.allowedCwdRoots` の明示設定が必要。相対パスは `cwd` 基準。実体が許可範囲内にある通常ファイルだけを読み、PNG・JPEGの先頭バイトを確認する。URLには非対応。
+- 1回4枚まで、各 `policy.maxFileBytes`（既定200,000バイト）以内、合計4MiB以内。1枚でも条件に合わなければ依頼を拒否する。画像のデコードやモデルの対応状況は実行先に依存する。
 
 ### 会話の保存・再開・分岐
 

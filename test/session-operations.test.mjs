@@ -285,7 +285,7 @@ test("Codex: 圧縮・シェル・レビュー・スキル・状態・利用枠�
 function setup({ store = newStore(), dataDir = path.join(dir, `state-${randomUUID()}`), maxLiveSessions = 4, override = {}, ...rest } = {}) {
   const cfg = loadConfig();
   cfg.dataDir = dataDir;
-  const session = { resume: true, fork: true, steer: true };
+  const session = { resume: true, fork: true, steer: true, interactive: true, images: true };
   const make = (open, opts, remove, commands) => ({ capabilities: { tools: true, fileAccess: true, executionControl: "provider-native", jsonSchema: true,
     permissions: ["full-access", "read-only"], session: { ...session, commands } },
     available: async () => ({ ok: true }), run: async () => ({ ok: true, text: "replayed" }),
@@ -304,7 +304,123 @@ function setup({ store = newStore(), dataDir = path.join(dir, `state-${randomUUI
 }
 const until = async (fn, label) => { for (let i = 0; i < 400; i++) { if (fn()) return; await wait(5); } throw new Error(`${label}を満たしません`); };
 
+test("画像添付: 許可ルート・通常ファイル・形式・サイズ・実行先を確認し、欠けたまま送らない", async () => {
+  const { control, cwd } = setup();
+  const base = { provider: "codex", model: "m1", effort: "low", cwd, task: "CHECK", images: ["invalid.png"] };
+  const reject = async (extra, reason) => {
+    const r = await control.run({ ...base, ...extra });
+    assert.equal(r.status, "rejected", r.error);
+    assert.match(r.error, reason);
+  };
+  writeFileSync(path.join(cwd, "invalid.png"), "text");
+  await reject({}, /allowedCwdRoots/);
+  const policy = control.runner.cfg.policy;
+  policy.allowedCwdRoots = [cwd];
+  await reject({ images: ["../allow.json"] }, /許可範囲外/);
+  await reject({ images: ["."] }, /通常ファイル/);
+  await reject({ permission: "read-only" }, /images/);
+  await reject({ provider: "agy" }, /images/);
+  await reject({}, /PNG/);
+  policy.maxFileBytes = 2;
+  await reject({}, /サイズ/);
+  policy.maxFileBytes = 5 * 1024 * 1024;
+  writeFileSync(path.join(cwd, "large.jpg"), Buffer.concat([Buffer.from("ffd8ff", "hex"), Buffer.alloc(2 * 1024 * 1024)]));
+  await reject({ images: ["large.jpg", "large.jpg"] }, /サイズ/);
+  assert.equal(control.status().liveSessions, 0);
+});
+
 for (const provider of ["codex", "claude"]) {
+  test(`画像添付（${provider}）: 指定順で渡し、継続時に自動で再添付しない`, async () => {
+    const { control, cwd } = setup();
+    control.runner.cfg.policy.allowedCwdRoots = [cwd];
+    const base = { provider, model: "m1", effort: "low", cwd, task: "CHECK" };
+    writeFileSync(path.join(cwd, "1.png"), Buffer.from("89504e470d0a1a0a", "hex"));
+    writeFileSync(path.join(cwd, "2.jpg"), Buffer.from("ffd8ff", "hex"));
+    const first = await control.run({ ...base, images: ["1.png", "2.jpg"] });
+    assert.equal(first.status, "succeeded", first.error);
+    assert.match(JSON.parse(first.output).memory[0], /^data:image\/png;base64,iVBORw0KGgo=data:image\/jpeg;base64,\/9j\/# タスク/);
+    const next = await control.run({ ...base, conversation_id: first.conversationId });
+    assert.doesNotMatch(JSON.parse(next.output).memory[1], /base64/);
+  });
+
+  test(`対話（${provider}）: 明示時だけ受け付け、保存・再開と分岐に設定を引き継ぐ`, async () => {
+    const { control, cwd } = setup();
+    const base = { provider, model: "m1", effort: "low", cwd, task: "ASK_PARENT", timeout_ms: 5000 };
+    assert.match((await control.run(base)).output, /deny|-32601/);
+    const first = await control.run({ ...base, task: "START", interactive: true, persist: true });
+    const id = first.conversationId;
+    assert.throws(() => control.start({ ...base, conversation_id: id, interactive: false }), /interactive/);
+    await control.close(id);
+    const fork = control.fork(id);
+    for (const conversation_id of [id, fork.conversationId]) {
+      const turn = await control.run({ ...base, conversation_id });
+      assert.ok(turn.inputRequest, turn.error);
+      control.answer(turn.jobId, turn.inputRequest.requestId, { answers: ["CSV"] });
+      assert.equal((await control.wait(turn.jobId)).status, "succeeded");
+    }
+  });
+
+  test(`対話（${provider}）: 全件待機中でも質問で戻り、同じジョブで一度だけ回答する`, async () => {
+    const { control, cwd } = setup();
+    const base = { provider, model: "m1", effort: "low", cwd, task: "EARLY_ASK_PARENT", interactive: true };
+    const job = control.start(base);
+    const waited = await control.waitAny({ job_ids: [job.jobId], wait_for: "all", timeout_ms: 5000 });
+    assert.equal(waited.timedOut, false);
+    assert.deepEqual(waited.completed, []);
+    const input = control.get(job.jobId).inputRequest;
+    assert.deepEqual(waited.inputRequests, [{ jobId: job.jobId, ...input }]);
+    assert.equal(input.questions[0].question, "Which format?");
+    assert.ok(control.list()[0].needsInput);
+    assert.ok(!JSON.stringify(control.list()).includes("Which format"));
+    assert.throws(() => control.answer(job.jobId, randomUUID(), { answers: ["CSV"] }), /質問/);
+    assert.throws(() => control.answer(job.jobId, input.requestId, { answers: [] }), /回答/);
+    if (provider === "codex") assert.throws(() => control.answer(job.jobId, input.requestId, { answers: ["YAML"] }), /選択肢/);
+    const answers = provider === "codex" ? ["CSV"] : [["CSV", "JSON"]];
+    control.answer(job.jobId, input.requestId, { answers });
+    assert.throws(() => control.answer(job.jobId, input.requestId, { answers }), /質問/);
+    const result = await control.wait(job.jobId);
+    assert.equal(result.status, "succeeded", result.error);
+    const sent = JSON.parse(result.output);
+    if (provider === "codex") assert.deepEqual(sent.answers.format.answers, ["CSV"]);
+    else assert.equal(sent.updatedInput.answers["Which format?"], "CSV, JSON");
+    assert.equal(control.get(job.jobId).inputRequest, undefined);
+    assert.ok(!JSON.stringify(control.get(job.jobId).events).includes("CSV"));
+    assert.equal((await control.waitAny()).completed[0].jobId, job.jobId);
+  });
+
+  test(`対話（${provider}）: 撤回と期限切れで古い質問を無効にする`, async () => {
+    const { control, cwd } = setup();
+    const base = { provider, model: "m1", effort: "low", cwd, interactive: true };
+    const withdrawn = await control.run({ ...base, task: "ASK_PARENT WITHDRAW", timeout_ms: 5000 });
+    await until(() => !control.get(withdrawn.jobId).inputRequest, "撤回の受信");
+    assert.throws(() => control.answer(withdrawn.jobId, withdrawn.inputRequest.requestId, { decline: true }), /質問/);
+    control.cancel(withdrawn.jobId);
+    await control.wait(withdrawn.jobId);
+    const timed = await control.run({ ...base, conversation_id: withdrawn.conversationId, task: "ASK_PARENT", timeout_ms: 1500 });
+    assert.ok(timed.inputRequest, timed.error);
+    assert.equal((await control.wait(timed.jobId)).status, "timeout");
+    assert.equal(control.get(timed.jobId).inputRequest, undefined);
+    assert.throws(() => control.answer(timed.jobId, timed.inputRequest.requestId, { decline: true }), /質問/);
+  });
+
+  test(`対話（${provider}）: 同期実行・辞退・取消と権限要求の拒否`, async () => {
+    const { control, cwd } = setup();
+    const base = { provider, model: "m1", effort: "low", cwd, task: "ASK_PARENT", interactive: true, timeout_ms: 5000 };
+    const asked = await control.run(base);
+    assert.equal(asked.status, "running", asked.error);
+    assert.equal((await control.waitAny()).inputRequests[0].requestId, asked.inputRequest.requestId);
+    control.answer(asked.jobId, asked.inputRequest.requestId, { decline: true });
+    assert.match((await control.wait(asked.jobId)).output, /deny|"answers":\{\}/);
+    const again = await control.run({ ...base, conversation_id: asked.conversationId });
+    control.cancel(again.jobId);
+    assert.throws(() => control.answer(again.jobId, again.inputRequest.requestId, { answers: ["CSV"] }), /質問/);
+    assert.equal((await control.wait(again.jobId)).status, "cancelled");
+    const denied = await control.run({ ...base, task: "ASK_PARENT APPROVAL" });
+    assert.match(denied.output, /deny|-32601/);
+    if (provider === "codex") assert.match((await control.run({ ...base, task: "ASK_PARENT SECRET" })).output, /-32601/);
+    assert.throws(() => control.start({ ...base, permission: "read-only" }), /interactive/);
+  });
+
   test(`保存した会話（${provider}）: 子の異常終了・自動解放の後も同じIDで続き、失敗したターンは自動で再実行しない`, async () => {
     const { control, cwd, store } = setup();
     const base = { provider, model: "m1", effort: "low", cwd };
