@@ -91,9 +91,15 @@ export class SessionStore {
     return true;
   }
 
+  /** 実行先で削除する直前に、このサーバーが引き続き所有していることを確かめる。 */
+  renew(id) {
+    return this.#db(db => db.prepare("UPDATE saved_sessions SET heartbeat=? WHERE id=? AND ownerId=?")
+      .run(this.coordinator.clock(), id, this.ownerId)).changes > 0;
+  }
+
   remove(id) {
     this.owned.delete(id);
-    return this.#db(db => db.prepare("DELETE FROM saved_sessions WHERE id=?").run(id)).changes > 0;
+    return this.#db(db => db.prepare("DELETE FROM saved_sessions WHERE id=? AND ownerId=?").run(id, this.ownerId)).changes > 0;
   }
 
   list() {

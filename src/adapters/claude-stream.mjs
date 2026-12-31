@@ -230,7 +230,10 @@ export async function openClaudeSession({ command = "claude", prefixArgs = [], m
     if (ready.subtype !== "success") {
       await Promise.race([proc.exited, new Promise(resolve => setTimeout(resolve, 500))]); // 終了理由（stderr）を待つ
       await close().catch(() => {});
-      throw new Error(`Claudeの会話を再開できません（${ready.subtype === "aborted" ? "取り消されました" : stderrTail.trim().slice(-300) || ready.error || ready.subtype}）`);
+      const reason = ready.subtype === "aborted" ? "取り消されました" : stderrTail.trim().slice(-300) || ready.error || ready.subtype;
+      const hint = /No conversation found/i.test(reason)
+        ? "。最初の入力の保存前に終了した場合は復元できません。作業場所の変更を確認してから新しい会話で続けてください" : "";
+      throw new Error(`Claudeの会話を再開できません（${reason}）${hint}`);
     }
     commands = ready.response?.commands ?? null;
   }

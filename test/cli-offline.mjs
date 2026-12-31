@@ -142,6 +142,14 @@ async function check(provider, api) {
     // 最初のターンの途中でサーバーごと落ちた会話も、前の子が終わるのを待って続けられる
     const cut = await mcp.call("start_agent", { ...base, task: "M22 TOOL", persist: true });
     await until(async () => (await mcp.call("get_agent", { job_id: cut.jobId })).activity?.running, "最初のターンの実行");
+    if (provider === "claude") {
+      // Claudeはツール開始を通知した後に最初の入力をディスクへ書き出すことがある。
+      // 未保存の入力は復元できない。保存後、まだ最初のターンの途中であることも確かめる。
+      const projects = path.join(claudeHome, "projects");
+      await until(() => readdirSync(projects, { recursive: true }).some(f =>
+        f.endsWith(".jsonl") && readFileSync(path.join(projects, f), "utf8").includes("M22 TOOL")), "Claudeの最初の入力の保存");
+      assert.ok((await mcp.call("get_agent", { job_id: cut.jobId })).activity?.running?.length, "保存した時点でツールが実行中");
+    }
     process.kill(mcp.pid, "SIGKILL");
     await mcp.client.close().catch(() => {});
     mcp = await connect();
