@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { ProgressNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 
 test("MCP経由で許可済み指定を実行し、許可取消・未指定を拒否する（生成通信なし）", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "mamcp-mcp-"));
@@ -28,6 +29,10 @@ test("MCP経由で許可済み指定を実行し、許可取消・未指定を�
   }));
   writeFileSync(allow, JSON.stringify({ providers: { fixture: { models: { chosen: { efforts: ["deep"] } } } } }));
   const client = new Client({ name: "execution-test", version: "1" });
+  // SDKのonprogressは、応答と同じ読取りで届いた通知を捨てる。遅い環境では読取りがまとまるため、届いた通知を直接受け取って確かめる。
+  const received = [];
+  client.setNotificationHandler(ProgressNotificationSchema, n => void received.push(n.params));
+  const withToken = { onprogress: () => {} }; // 進捗用の識別子を付けて呼ぶ
   try {
     await client.connect(new StdioClientTransport({
       command: process.execPath, args: [path.resolve("src/server.mjs")],
@@ -67,22 +72,17 @@ test("MCP経由で許可済み指定を実行し、許可取消・未指定を�
     assert.equal(JSON.parse(invalid.output).model, "chosen");
     assert.equal((await call("run_agent", { ...req, effort: "light" })).status, "rejected");
     assert.ok((await call("run_agent", { ...req, permission: undefined })).error);
-    const progress = [];
-    const notified = await client.callTool({ name: "run_agent", arguments: req }, undefined, {
-      onprogress: event => progress.push(event),
-    });
+    const notified = await client.callTool({ name: "run_agent", arguments: req }, undefined, withToken);
     assert.equal(JSON.parse(notified.content[0].text).status, "succeeded");
-    assert.deepEqual(progress, [], "進捗通知は既定で送らない");
-    const withProgress = await client.callTool({ name: "run_agent", arguments: { ...req, notify_progress: true } }, undefined, {
-      onprogress: event => progress.push(event),
-    });
+    assert.deepEqual(received, [], "進捗通知は既定で送らない");
+    const withProgress = await client.callTool({ name: "run_agent", arguments: { ...req, notify_progress: true } }, undefined, withToken);
     assert.equal(JSON.parse(withProgress.content[0].text).status, "succeeded");
-    // 応答の直前に送った通知も応答より先にクライアントへ届く（同じ読取りに入って捨てられない）
-    assert.deepEqual(progress.map(p => p.message), ["accepted", "waiting", "running", "succeeded"]);
-    const parallelProgress = [];
+    // 応答の直前に送った通知も、応答より先に届く
+    assert.deepEqual(received.splice(0).map(p => p.message), ["accepted", "waiting", "running", "succeeded"]);
     const parallelNotified = await client.callTool({ name: "run_agents_parallel", arguments: {
       runs: [{ ...req, notify_progress: true }, { ...req, notify_progress: true, include_details: true }],
-    } }, undefined, { onprogress: e => parallelProgress.push(e) });
+    } }, undefined, withToken);
+    const parallelProgress = received.splice(0);
     const parallelOut = JSON.parse(parallelNotified.content[0].text).results;
     assert.equal(parallelOut[0].usage, undefined);
     assert.deepEqual(parallelOut[1].usage, {});
@@ -91,17 +91,14 @@ test("MCP経由で許可済み指定を実行し、許可取消・未指定を�
       "並列通知のprogressは同じリクエスト内で単調増加する");
     if (process.platform === "win32") {
       const cwd = mkdtempSync(path.join(dir, "workspace-"));
-      const brokerProgress = [];
       const brokerReq = { ...req, cwd };
-      const response = await client.callTool({ name: "run_brokered_agent", arguments: brokerReq }, undefined, {
-        onprogress: e => brokerProgress.push(e),
-      });
+      const response = await client.callTool({ name: "run_brokered_agent", arguments: brokerReq }, undefined, withToken);
       const broker = JSON.parse(response.content[0].text);
       assert.equal(broker.status, "succeeded", broker.error);
       assert.equal(broker.output, "BROKER_DONE");
       assert.equal(broker.isolationEvidence, undefined);
       assert.equal(broker.usage, undefined);
-      assert.deepEqual(brokerProgress, []);
+      assert.deepEqual(received, []);
       const detailedBroker = await call("run_brokered_agent", { ...brokerReq, include_details: true });
       assert.equal(detailedBroker.isolation, "brokered-mxc");
       assert.deepEqual(detailedBroker.usage, { tokens: 10 });
@@ -111,10 +108,8 @@ test("MCP経由で許可済み指定を実行し、許可取消・未指定を�
       assert.equal(asyncResult.events, undefined);
       assert.equal(asyncResult.result.output, "BROKER_DONE");
       assert.equal(asyncResult.result.usage, undefined);
-      await client.callTool({ name: "run_brokered_agent", arguments: { ...brokerReq, notify_progress: true } }, undefined, {
-        onprogress: e => brokerProgress.push(e),
-      });
-      assert.ok(brokerProgress.some(e => e.message === "broker-inference"));
+      await client.callTool({ name: "run_brokered_agent", arguments: { ...brokerReq, notify_progress: true } }, undefined, withToken);
+      assert.ok(received.splice(0).some(e => e.message === "broker-inference"));
     }
     const first = await call("start_agent", { ...req, task: "FIRST_MARKER" });
     const waitJob = async id => {
