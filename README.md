@@ -121,6 +121,7 @@ cd MultiAgentMCP
 
 - 敵対的な子を非同期実行する場合は `start_agent` に `isolation: "brokered"` を明示する。継続時も同じ指定が必須で、通常CLIへの緩和は拒否する。
 - `start_agent` は受付情報だけを即返す。`wait_agents` は既定で終了したジョブのID・状態だけを返し、`get_agent` は既定でID・状態・最終結果だけを返す。実行中は、使っている道具・途中の本文・最後に動いてからの秒数・APIの再試行の理由を `activity` に付ける。失敗した結果には種類（`errorKind`）と、分かる場合は再び使える時刻（`retryAt`）が付く。進捗の反復取得はしない。
+- 長い本文は区切って返す（Codexが親なら約36KB、それ以外は約60KB。複数件の応答では件数で分ける）。`outputRange.nextOffset` があれば、`get_agent` の `output_offset` に渡して続きを読む。
 - 障害調査時だけ `get_agent` の `include_events: true` でイベントと `lastSequence` を取得する。差分には `after_event` を併用する（直近300件まで保持）。`include_events` なしの `after_event` は入力矛盾として拒否する。
 - `include_details: true` を `get_agent` または同期実行リクエストに指定すると、使用量・`modelUsed`・`permission`・`isolation`・`effective` 等の実行メタデータを取得できる。イベントとは独立した指定。既定で除外するのは返却情報だけで、内部結果・会話履歴・制御は変更しない。
 - 成功した構造化出力は既定で `structured` のみ返し、同じ内容を `output` に二重掲載しない。非構造化出力は `output`。失敗時は生出力・エラー・警告を保持し、最終本文は切り詰めない。詳細指定では従来の完全な結果を返す。

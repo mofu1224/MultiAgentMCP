@@ -15,7 +15,7 @@ const WRITE_TOOLS = [...READ_ONLY_TOOLS, "Edit", "Write", "MultiEdit", "Notebook
 
 export function parseClaudeExecution(stdout) {
   let result = null;
-  const failure = {};
+  const failure = {}, edits = new Map(), changed = new Set();
   const pending = new Set(), completed = new Set(), toolUsage = { shellCalls: 0, successfulShellCalls: 0 };
   for (const line of stdout.split(/\r?\n/)) {
     let ev; try { ev = JSON.parse(line); } catch { continue; }
@@ -25,6 +25,8 @@ export function parseClaudeExecution(stdout) {
     for (const block of ev.message?.content || []) {
       if (block.type === "tool_use" && ["Bash", "PowerShell", "mcp__mamcp_shell__run_command"].includes(block.name))
         pending.add(block.id);
+      if (block.type === "tool_use" && ["Edit", "MultiEdit", "Write", "NotebookEdit"].includes(block.name)) edits.set(block.id, block.input?.file_path || block.input?.notebook_path);
+      if (block.type === "tool_result" && !block.is_error && edits.get(block.tool_use_id)) changed.add(edits.get(block.tool_use_id));
       if (block.type === "tool_result" && pending.has(block.tool_use_id) && !completed.has(block.tool_use_id)) {
         completed.add(block.tool_use_id);
         if (!block.is_error) toolUsage.successfulShellCalls++;
@@ -32,7 +34,7 @@ export function parseClaudeExecution(stdout) {
     }
   }
   toolUsage.shellCalls = pending.size;
-  return { result, toolUsage, ...(result?.is_error && { failure: claudeFailure({ ...failure, status: result.api_error_status, terminalReason: result.terminal_reason }) }) };
+  return { result, toolUsage, changedFiles: [...changed], ...(result?.is_error && { failure: claudeFailure({ ...failure, status: result.api_error_status, terminalReason: result.terminal_reason }) }) };
 }
 
 export function buildClaudeArgs({ model, effort, permission, jsonSchema, cwd }, features = FEATURES) {
@@ -98,13 +100,14 @@ export default function create(id, cfg = {}) {
     async run({ model, effort, prompt, cwd, permission, timeoutMs, jsonSchema, env, signal, onProgress }) {
       const args = buildClaudeArgs({ model, effort, permission, jsonSchema, cwd });
       const r = await runProcess({ command, args, stdin: prompt, cwd, env, timeoutMs, signal, onProgress });
-      const { result: j, toolUsage, failure } = parseClaudeExecution(r.stdout);
+      const { result: j, toolUsage, changedFiles, failure } = parseClaudeExecution(r.stdout);
       const modelUsage = j?.modelUsage || {};
       return {
         ok: r.code === 0 && !r.timedOut && j && !j.is_error,
         text: j?.result ?? r.stdout,
         structured: j?.structured_output,
         toolUsage,
+        changedFiles,
         usage: { ...(j?.usage || {}), total_cost_usd_equivalent: j?.total_cost_usd, num_turns: j?.num_turns },
         modelUsed: Object.keys(modelUsage)[0] || model || null,
         modelsObserved: Object.keys(modelUsage),

@@ -77,6 +77,7 @@ export class ChildControl {
   }
   #progress(agent, job, progress) {
     if (job.result) return;
+    if (progress.stage === "activity") return job.activity.apply(progress);
     if (progress.stage === "waiting" && job.status === "accepted") job.status = "queued";
     if (progress.stage === "running" && ["accepted", "queued"].includes(job.status)) job.status = "running";
     if (progress.stage === "running") job.activity.start(); else job.activity.touch();
@@ -401,11 +402,16 @@ export class ChildControl {
     job.followUps = [...(job.followUps || []), { at: new Date().toISOString(), ...(!ok && { ok: false }), output: text.slice(0, 100000) }].slice(-20);
     if (!job.result) return; // 結果の確定と同時に届いた分は、確定時に足す（#finishTurn）
     job.result.followUps = job.followUps;
+    this.#currentBackground(agent, job);
+    this.#event(job, { stage: "follow-up" });
+    try { this.mailboxes.enqueue(ROOT, [{ jobId: job.jobId, conversationId: agent.id, status: job.status, followUp: true }]); } catch { /* 終了処理中 */ }
+  }
+
+  /** 結果の「背景の作業」を今の状態に合わせる。ターンの終わりから結果の確定までの間に、その作業が終わることもある。 */
+  #currentBackground(agent, job) {
     delete job.result.backgroundTasks;
     const backgroundTasks = agent.session?.backgroundTasks;
     if (backgroundTasks?.length) job.result.backgroundTasks = backgroundTasks;
-    this.#event(job, { stage: "follow-up" });
-    try { this.mailboxes.enqueue(ROOT, [{ jobId: job.jobId, conversationId: agent.id, status: job.status, followUp: true }]); } catch { /* 終了処理中 */ }
   }
 
   /** 再開に使う会話ID・累計使用量と、親に見せるトークン・文脈量を更新する。 */
@@ -431,6 +437,7 @@ export class ChildControl {
       ...(job.followUps && { followUps: job.followUps }),
       // 会話の子を失った失敗でも、保存した会話なら同じIDで続けられることを親へ伝える。
       ...(agent.broken && this.#resumable(agent) && { resumable: true }) };
+    if (agent.session?.alive) this.#currentBackground(agent, job);
     job.status = result.status;
     if (agent.mode === "replay") {
       const tokens = normalizeUsage(result.usage);

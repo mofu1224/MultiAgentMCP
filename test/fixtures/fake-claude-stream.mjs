@@ -8,7 +8,8 @@ import path from "node:path";
 
 const argv = process.argv.slice(2);
 const arg = name => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : null; };
-const out = message => process.stdout.write(`${JSON.stringify(message)}\n`);
+let batch = null; // 配列の間は書き出さずに溜める（複数の行が1回の読取りで届く場合の再現）
+const out = message => { const line = `${JSON.stringify(message)}\n`; if (batch) batch.push(line); else process.stdout.write(line); };
 const legacy = !!process.env.FAKE_LEGACY, noPersist = argv.includes("--no-session-persistence");
 const file = id => path.join(process.env.FAKE_STORE || "", `${id}.jsonl`);
 let sessionId = arg("--session-id") || randomUUID(), saved = { memory: [], cost: 0 };
@@ -90,8 +91,13 @@ function next() {
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "b1", is_error: false }] } });
     // ツールの合間に届いていた途中指示は、同じターンの続きへ取り込まれる
     if (text.includes("TOOL")) for (const steer of queue.splice(0)) { replay(steer.uuid, steer.text); lifecycle(steer.uuid, "started"); memory.push(steer.text); }
+    if (text.includes("EDIT")) for (const [name, failed] of [["src/a.js", false], ["denied.js", true]]) {
+      out({ type: "assistant", message: { content: [{ type: "tool_use", id: name, name: "Edit", input: { file_path: path.join(process.cwd(), name) } }] } });
+      out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: name, is_error: failed }] } });
+    }
     // 背景の作業（終わると自発的なターンが始まる）。NOWは、依頼の結果と同じ読取りに続きまで届く場合。
     if (text.includes("BACKGROUND")) out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_type: "local_bash", description: "試験を背景で実行" }, { task_type: "monitor", description: "監視", ambient: true }] });
+    if (text.includes("BACKGROUND NOW")) batch = [];
     respond(text);
     if (text.includes("BACKGROUND")) {
       const report = () => {
@@ -99,7 +105,10 @@ function next() {
         pending = {}; // 続きのターンの間に届いた依頼は、その後に始める
         out({ type: "system", subtype: "background_tasks_changed", tasks: [] }); init(); result("success", "背景の試験に合格");
       };
-      if (text.includes("NOW")) report(); else if (!text.includes("FOREVER")) setTimeout(report, 200);
+      // 背景の作業は、試験が合図のファイルを置くまで終わらない（時間で終えると、遅い環境では試験が確かめる前に終わる）。
+      const gate = /UNTIL=(\S+)/.exec(text)?.[1];
+      const poll = () => existsSync(gate) ? report() : void setTimeout(poll, 20);
+      if (batch) { report(); process.stdout.write(batch.join("")); batch = null; } else if (gate) poll();
     }
     if (text.includes("DIE_AFTER")) setTimeout(() => process.exit(3), 20); // 応答後、待機中に異常終了する
     if (text.includes("SPONTANEOUS")) setTimeout(() => { pending = {}; init(); setTimeout(() => result("success", "background task"), 60); }, 20); // 背景タスクの完了による自発的なターン

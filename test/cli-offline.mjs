@@ -3,7 +3,7 @@
 // ホーム・設定・認証は一時フォルダと偽のキーに置き換えるため、利用者の設定・会話記録には触れない。
 // 確認できるのはCLIの操作と本MCPの組合せまで。実モデルの応答・実際のキャッシュの効きは確認できない。
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -157,6 +157,12 @@ async function check(provider, api) {
     assert.match(marks((await mcp.call("get_agent", { job_id: working.jobId })).result), /M21/);
     await mcp.call("close_conversation", { conversation_id: working.conversationId });
     step("実行中の様子（使っている道具）");
+
+    const edited = await run(`M27 EDIT ${path.join(cwd, "edited.txt")}`);
+    assert.equal(readFileSync(path.join(cwd, "edited.txt"), "utf8"), "EDITED\n");
+    assert.deepEqual(edited.changedFiles, ["edited.txt"]);
+    await mcp.call("close_conversation", { conversation_id: edited.conversationId });
+    step("子が変更したファイル");
 
     if (provider === "claude") { // 背景で始めた作業の完了後に、子が自発的に返す報告を受け取る
       const started = await run("M24 BG");

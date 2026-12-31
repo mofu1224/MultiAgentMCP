@@ -193,7 +193,8 @@ export function spawnLongLived({ command, args = [], cwd, env, inheritEnv = true
 /**
  * @returns {Promise<{code:number|null, stdout:string, stderr:string, timedOut:boolean, aborted:boolean, durationMs:number}>}
  */
-export function runProcess({ command, args = [], stdin, cwd, env, inheritEnv = true, timeoutMs = 600000, signal, onProgress,
+/** onLine: 標準出力を行ごとに、届いた時点で受け取る（JSON Linesを出すCLIの途中経過用。結果のstdoutには影響しない）。 */
+export function runProcess({ command, args = [], stdin, cwd, env, inheritEnv = true, timeoutMs = 600000, signal, onProgress, onLine,
   maxOutputBytes = 20 * 1024 * 1024, stdioGraceMs = STDIO_GRACE_MS, progressIntervalMs = OUTPUT_PROGRESS_INTERVAL_MS }) {
   let resolved;
   try { resolved = resolveLaunch(command, args); } catch (error) { return Promise.reject(error); }
@@ -220,7 +221,15 @@ export function runProcess({ command, args = [], stdin, cwd, env, inheritEnv = t
     // チャンク境界で分割された多バイト文字（日本語等）を壊さないよう、ストリーム側でUTF-8を復号する。
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
+    let partial = "";
+    const feedLines = chunk => {
+      const lines = (partial + chunk).split("\n");
+      partial = lines.pop();
+      if (partial.length > 1024 * 1024) partial = ""; // 途中経過用のため、異常に長い行は追わない
+      for (const line of lines) { try { if (line.trim()) onLine(line); } catch { /* 途中経過の処理失敗で実行を止めない */ } }
+    };
     child.stdout.on("data", (d) => {
+      if (onLine) feedLines(d);
       if (stdout.length < maxOutputBytes) stdout += d; else truncated = true;
       pendingBytes.stdout += d.length; flushOutput(false);
     });

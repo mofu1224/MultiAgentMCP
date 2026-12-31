@@ -6,7 +6,8 @@
 //   capabilities: { nativeContinuation, modelSwitch, effortSwitch, jsonSchema: "native"|"prompt-validated", persistence }
 //   effective:    開始時に実行先が報告した実効値（未報告の値は "unreported" と明示し、検証済みと偽らない）
 //   turn({ turnId, prompt, model, effort, jsonSchema, signal, interruptGraceMs, onEvent }) →
-//     { ok, text, structured?, usage, modelUsed, effective, error?, failure?, aborted?, broken? }
+//     { ok, text, structured?, usage, modelUsed, effective, error?, failure?, changedFiles?, aborted?, broken? }
+//     ・changedFiles: 編集用の道具で変えたファイル（シェルのコマンドによる変更は分からない）
 //     ・failure: { kind, retryAt? } 実行先が構造化して報告した失敗の種類（src/failure.mjs）
 //     ・停止を確認してから解決する（解決まで共有枠を返さない）。
 //     ・onEvent({ turnId, type: "turn_started"|"item_completed"|"turn_completed"|"turn_aborted"|"error", ... })

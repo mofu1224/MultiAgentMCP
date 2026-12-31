@@ -15,7 +15,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { ROOT } from "./config.mjs";
 import { platformFeatures, parentInstructions } from "./platform.mjs";
-import { agentResult, agentState } from "./agent-response.mjs";
+import { agentResult, agentState, fitOutput } from "./agent-response.mjs";
 
 const cfg = loadConfig();
 const log = new RunLog(cfg.dataDir);
@@ -66,6 +66,8 @@ const progress = extra => {
 // 打ち切られると子の作業や待った結果を失うため、Codexが親のときは、その前に実行中のまま応答を返す。
 const CODEX_CALL_LIMIT_MS = 285000;
 const hostLimitMs = () => /codex/i.test(server.server.getClientVersion()?.name || "") ? CODEX_CALL_LIMIT_MS : Infinity;
+// 1回の応答で欠けずに届く量の目安（本文のバイト数）。Codex 0.180.0は約48KBを超えると途中を捨て、Claude Code 2.1.358は2.5万トークンを超えるとファイルへ退避する。
+const outputBudget = (count = 1) => Math.floor((hostLimitMs() === Infinity ? 60000 : 36000) / count);
 const safe = (fn) => async (args, extra) => {
   let response;
   try { response = await fn(args, extra); } catch (e) { response = fail(e.message); }
@@ -125,16 +127,16 @@ server.registerTool("get_usage_limits", {
 server.registerTool("run_agent", {
   description: `子を1件実行し完了を待つ。permission省略はfull-access（信頼する子向け・OSユーザー権限の範囲）。制限はread-only/workspace-write（実行先が対応する場合）${features.brokered ? "、敵対的な子にはrun_brokered_agent" : "。このOSにbrokeredは無い"}。指定モデル・Effort・権限を検証する`,
   inputSchema: agentRequest,
-}, safe(async (args, extra) => reply(agentResult(await agents.run(args, {
+}, safe(async (args, extra) => reply(fitOutput(agentResult(await agents.run(args, {
   signal: extra?.signal, detachAfterMs: hostLimitMs(), ...(args.notify_progress && { onProgress: progress(extra) }),
-}), args))));
+}), args), { maxBytes: outputBudget() }))));
 
 if (features.brokered) server.registerTool("run_brokered_agent", {
   description: "敵対的な子向け。認証をホスト推論ブローカーに保持し、全操作を認証/通信なしMXCで実行する。permission（read-only/workspace-write）は必須でfull-accessは不可。毎推論に許可・共有予算を適用し、通常CLI実行へ切替しない",
   inputSchema: brokeredRequest.extend(conversationField),
-}, safe(async (args, extra) => reply(agentResult(await agents.run({ ...args, isolation: "brokered" }, {
+}, safe(async (args, extra) => reply(fitOutput(agentResult(await agents.run({ ...args, isolation: "brokered" }, {
   signal: extra?.signal, detachAfterMs: hostLimitMs(), ...(args.notify_progress && { onProgress: progress(extra) }),
-}), args))));
+}), args), { maxBytes: outputBudget() }))));
 
 server.registerTool("run_agents_parallel", {
   description: "複数のサブエージェントを並列実行する（同時実行数はポリシー maxConcurrent で制限）。比較・分担・相互レビューに使う",
@@ -145,7 +147,7 @@ server.registerTool("run_agents_parallel", {
   const settled = await Promise.allSettled(runs.map(async r => agentResult(
     await agents.run(r, { signal: extra?.signal, detachAfterMs: hostLimitMs(), ...(r.notify_progress && { onProgress }) }), r,
   )));
-  return reply({ results: settled.map(s => s.status === "fulfilled" ? s.value : { status: "rejected", error: s.reason?.message || String(s.reason) }) });
+  return reply({ results: settled.map(s => s.status === "fulfilled" ? fitOutput(s.value, { maxBytes: outputBudget(runs.length) }) : { status: "rejected", error: s.reason?.message || String(s.reason) }) });
 }));
 
 server.registerTool("start_agent", {
@@ -181,7 +183,7 @@ server.registerTool("run_agent_command", {
 }, safe(async ({ background, ...input }, extra) => {
   const { req, command } = agents.commandRequest(input);
   if (background) return reply(agents.start(req, { command }));
-  return reply(agentResult(await agents.run(req, { command, signal: extra?.signal, detachAfterMs: hostLimitMs(), ...(input.notify_progress && { onProgress: progress(extra) }) }), input));
+  return reply(fitOutput(agentResult(await agents.run(req, { command, signal: extra?.signal, detachAfterMs: hostLimitMs(), ...(input.notify_progress && { onProgress: progress(extra) }) }), input), { maxBytes: outputBudget() }));
 }));
 
 server.registerTool("wait_agents", {
@@ -195,18 +197,21 @@ server.registerTool("wait_agents", {
 }, safe(async ({ include_results, ...args }, extra) => {
   const waited = await agents.waitAny(args, { signal: extra?.signal, hostLimitMs: hostLimitMs() });
   // 終了通知は1回だけ届くため、結果も同じ待機で1回だけ返す（繰り返し待っても、受け取り済みの本文を重ねて返さない）。
-  const results = include_results && waited.completed.filter(({ jobId }) => agents.jobs.has(jobId)).map(({ jobId }) => agentResult(agents.get(jobId).result));
+  const results = include_results && waited.completed.filter(({ jobId }) => agents.jobs.has(jobId)).map(({ jobId }, _i, all) => fitOutput(agentResult(agents.get(jobId).result), { maxBytes: outputBudget(all.length) }));
   return reply({ ...waited, ...(results && { results }) });
 }));
 
 server.registerTool("get_agent", {
-  description: "開始した子の状態と最終結果を取得する。実行中は今していること（activity: 使っている道具・途中の本文・最後に動いてからの秒数・APIの再試行）も返す。途中イベントはinclude_events、使用量等はinclude_detailsを明示した場合だけ返す。本文は開始したサーバーのメモリに保持",
+  description: "開始した子の状態と最終結果を取得する。実行中は今していること（activity: 使っている道具・途中の本文・最後に動いてからの秒数・APIの再試行）も返す。途中イベントはinclude_events、使用量等はinclude_detailsを明示した場合だけ返す。長い本文は区切って返し、続きはoutput_offsetで読む（どのジョブの結果でも同じ）。本文は開始したサーバーのメモリに保持",
   inputSchema: { job_id: z.string().uuid(), after_event: z.number().int().nonnegative().optional(),
     include_events: z.boolean().optional().describe("進捗イベントとlastSequenceを返す。既定false"),
-    include_details: z.boolean().optional().describe("使用量・実行メタデータを返す。既定false") },
-}, safe(async ({ job_id, after_event, ...options }) => {
+    include_details: z.boolean().optional().describe("使用量・実行メタデータを返す。既定false"),
+    output_offset: z.number().int().nonnegative().optional().describe("長い本文の続きを読む位置（前回のoutputRange.nextOffset）") },
+}, safe(async ({ job_id, after_event, output_offset, ...options }) => {
   if (after_event !== undefined && !options.include_events) throw new Error("after_eventにはinclude_events:trueが必要です");
-  return reply(agentState(agents.get(job_id, after_event), options));
+  const state = agentState(agents.get(job_id, after_event), options);
+  if (state.result) state.result = fitOutput(state.result, { maxBytes: outputBudget(), offset: output_offset });
+  return reply(state);
 }));
 
 server.registerTool("list_agents", {
