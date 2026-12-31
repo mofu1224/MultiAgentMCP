@@ -29,7 +29,8 @@ export function agentState(state, options = {}) {
 const encodedBytes = value => Buffer.byteLength(JSON.stringify(value));
 /** JSONにした大きさがmaxBytes以下になる、offsetからの最長の部分の終わりの位置。サロゲートペアは分けない。 */
 function endWithin(text, offset, maxBytes) {
-  if (encodedBytes(text.slice(offset)) <= maxBytes) return text.length;
+  // 残りの文字数だけで上限を超える場合は、ページごとの全文変換を避ける。
+  if (text.length - offset <= maxBytes && encodedBytes(text.slice(offset)) <= maxBytes) return text.length;
   let low = offset + 1, high = Math.min(text.length, offset + maxBytes);
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);

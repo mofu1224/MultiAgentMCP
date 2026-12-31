@@ -702,8 +702,12 @@ export class ChildControl {
     if (agent.busy) throw new Error("実行中の会話は破棄できません。cancel_agentの後、終了確認してから閉じてください");
     if (agent.closing) throw new Error("この会話は終了処理中です");
     agent.closing = true;
-    // shutdownが停止途中の子を待たずに終了したり、常駐枠を先に返したりしないよう登録する。
-    const session = await this.#trackClosing(this.#stopSession(agent, "close_conversation"));
+    // 実行先の削除が終わるまで、shutdownで台帳の所有を返したり、同じIDで再開したりしない。
+    return this.#trackClosing(this.#closeAgent(agent, deleteSaved));
+  }
+  async #closeAgent(agent, deleteSaved) {
+    const conversationId = agent.id;
+    const session = await this.#stopSession(agent, "close_conversation");
     if (session === "failed") {
       agent.closing = false;
       agent.broken = "子プロセスの停止を確認できません";
@@ -712,24 +716,24 @@ export class ChildControl {
     agent.reservation?.abandon();
     agent.status.set({ status: AgentStatus.Shutdown });
     agent.status.close();
-    this.agents.delete(conversationId);
     for (const [id, job] of this.jobs) if (job.conversationId === conversationId) this.jobs.delete(id);
     this.mailboxes.take(ROOT, notice => notice.conversationId === conversationId);
     this.mailboxes.poke(ROOT); // 破棄したジョブを待っている待機者を期限まで待たせない
-    if (agent.persist) {
-      if (!deleteSaved) {
-        this.store.release(conversationId);
-        return { conversationId, closed: true, session, saved: true, history: "会話は保存済み。同じconversation_idで再開できます" };
-      }
+    if (agent.persist && deleteSaved) {
       const ids = [...agent.native.previousIds, agent.native.id].filter(Boolean);
       let warning = null;
-      if (ids.length) try { warning = await this.resolveProvider(agent.provider).deleteSaved({ ids, cwd: agent.cwd }); }
-      catch (error) { warning = `実行先の会話記録を削除できませんでした: ${error.message}`; }
-      // 実行先の記録を消せなかった場合は台帳を残し、後からもう一度削除できるようにする。
+      try {
+        if (ids.length && !this.store.renew(conversationId)) throw new Error("台帳の所有を確認できません");
+        if (ids.length) warning = await this.resolveProvider(agent.provider).deleteSaved({ ids, cwd: agent.cwd });
+        if (!warning && !this.store.remove(conversationId) && this.store.peek(conversationId))
+          warning = "別のサーバーに引き継がれたため台帳を残しました";
+      } catch (error) { warning = `会話記録を削除できませんでした: ${error.message}`; }
+      this.agents.delete(conversationId);
       if (warning) { this.store.release(conversationId); return { conversationId, closed: true, session, saved: true, warnings: [warning] }; }
-      this.store.remove(conversationId);
       return { conversationId, closed: true, session, saved: false, history: "保存した会話を削除しました" };
     }
+    this.#forget(agent);
+    if (agent.persist) return { conversationId, closed: true, session, saved: true, history: "会話は保存済み。同じconversation_idで再開できます" };
     return { conversationId, closed: true, session,
       history: agent.mode === "native" ? "子プロセス内の会話をプロセス終了で破棄（ディスクへ保存しない設定）" : "メモリ内の履歴を破棄" };
   }

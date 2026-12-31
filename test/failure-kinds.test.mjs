@@ -91,6 +91,12 @@ test("OpenAI互換API: 200で返る失敗・空の応答・途中で切れた応
     const upstream = await run({ error: { code: 429, message: "upstream busy" } });
     assert.deepEqual([upstream.ok, upstream.failure], [false, { kind: "rate_limit" }]);
     assert.equal((await run({ choices: [] })).ok, false);
+    for (const content of [null, undefined, "", " \n", []]) {
+      const empty = await run(choice(content, "stop"));
+      assert.deepEqual([empty.ok, empty.failure?.kind, empty.usage.prompt_tokens], [false, "invalid_output", 1]);
+    }
+    const refused = await run({ choices: [{ message: { content: null, refusal: "declined" }, finish_reason: "stop" }] });
+    assert.deepEqual([refused.ok, refused.failure?.kind], [false, "refused"]);
     assert.match((await run("<html>")).error, /JSONではありません/);
     const cut = await run(choice("half", "length"));
     assert.deepEqual([cut.ok, cut.text, cut.usage.prompt_tokens], [false, "half", 1]);

@@ -54,12 +54,16 @@ export default function create(id, cfg = {}) {
         const status = Number(inner?.code) || res.status;
         return { ok: false, error: `応答に結果がありません: ${txt.slice(0, 1500)}`, failure: httpFailure(status, JSON.stringify({ error: inner }), res.headers.get("retry-after")) };
       }
-      const text = choice.message?.content ?? "";
+      const text = typeof choice.message?.content === "string" ? choice.message.content : "";
       const usage = j.usage || {}, modelUsed = j.model || model;
       // 出力上限・内容制限で途中までになった応答も、完成した結果と区別する（本文は残す）。
       if (["length", "content_filter"].includes(choice.finish_reason))
         return { ok: false, text, usage, modelUsed, error: choice.finish_reason === "length" ? "出力の上限に達し、応答が途中で切れました" : "実行先の内容制限により応答が途中で止まりました",
           ...(choice.finish_reason === "content_filter" && { failure: { kind: "refused" } }) };
+      if (choice.message?.refusal)
+        return { ok: false, usage, modelUsed, error: String(choice.message.refusal), failure: { kind: "refused" } };
+      if (!text.trim())
+        return { ok: false, usage, modelUsed, error: "応答に本文がありません", failure: { kind: "invalid_output" } };
       let structured;
       if (jsonSchema) try { structured = JSON.parse(text); } catch { /* 不正JSON */ }
       return { ok: true, text, structured, usage, modelUsed };

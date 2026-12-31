@@ -202,7 +202,7 @@ test("Claude: 受領通知の無い古いCLIでも通常の依頼は動き、途
 });
 
 test("Claude: 存在しない会話の再開は、入力を送る前にCLIの理由を付けて失敗する", async () => {
-  await assert.rejects(openClaudeSession(claudeOpts(newStore(), { resume: { id: randomUUID() } })), /再開できません.*No conversation found/s);
+  await assert.rejects(openClaudeSession(claudeOpts(newStore(), { resume: { id: randomUUID() } })), /再開できません.*No conversation found.*保存前.*作業場所/s);
 });
 
 test("Claude: 会話記録の削除は完全一致のIDだけを消す", () => {
@@ -464,6 +464,21 @@ test("persistConversations: 利用者の設定で既定を保存に変えられ�
   assert.deepEqual(control.conversations().map(c => !!c.persist), [true, false, false, false]);
 });
 
+test("保存した会話の削除が終わるまで、再開・分岐・二重削除を受け付けない", async () => {
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const { control, cwd } = setup({ override: { codex: { deleteSaved: () => { started.resolve(); return finish.promise; } } } });
+  const base = { provider: "codex", model: "m1", effort: "low", cwd, task: "T" };
+  const { conversationId } = await control.run({ ...base, persist: true });
+  const closing = control.close(conversationId, { deleteSaved: true });
+  await started.promise;
+  try {
+    assert.throws(() => control.start({ ...base, conversation_id: conversationId }), /終了処理中/);
+    assert.throws(() => control.fork(conversationId), /終了処理中/);
+    await assert.rejects(control.close(conversationId, { deleteSaved: true }), /終了処理中/);
+  } finally { finish.resolve(null); await closing; }
+  assert.throws(() => control.start({ ...base, conversation_id: conversationId }), /存在しません/);
+});
+
 test("実行先の会話記録を消せない場合は台帳を残し、理由を返す", async () => {
   const { control, cwd } = setup({ override: { codex: { deleteSaved: async () => "forked history still references it" } } });
   const { conversationId } = await control.run({ provider: "codex", model: "m1", effort: "low", cwd, task: "T", persist: true });
@@ -485,6 +500,8 @@ test("台帳: 消えた所有者は引き継ぎ、生きている所有者は守
     assert.throws(() => b.save("one", {}), /使用中/);
     now += 2000; // ハートビートの途絶
     assert.deepEqual(b.claim("one"), { provider: "p" });
+    assert.equal(a.renew("one"), false);
+    assert.equal(a.remove("one"), false, "引き継がれた後の古い所有者は記録を消せない");
     assert.equal(a.release("one"), true);
     assert.throws(() => a.claim("one"), /使用中/, "引き継がれた後の古い所有者の解放は効かない");
     b.save("two", {}); b.release("two");

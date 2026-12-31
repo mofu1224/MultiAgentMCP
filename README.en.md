@@ -113,6 +113,7 @@ Results omit progress and execution details by default. Use `include_events: tru
 ### Saved conversations, steering, commands, and cache
 
 - **Saving is opt-in.** `persist: true` on `start_agent`/`run_agent` keeps the conversation in the CLI's own history (full-access Codex and Claude only). Send the next message to the same `conversation_id` to resume it; a failed turn is never re-run automatically. After a restart, find it under `savedConversations` in `list_agents` by its `label`. The local ledger stores IDs, model, working directory, and label, never prompts or responses. Set `policy.persistConversations: true` to make saving the default.
+- Recovery depends on what the CLI has written to disk. If Claude Code stops before saving the first input, the ledger may list an ID that cannot be resumed. Check the working directory for changes before continuing in a new conversation.
 - **Forks** start from the point where `fork_conversation` was called, even if the source moves on. `fork_session_id` branches from a session you used directly in the CLI, leaving the original unchanged.
 - **Closing** keeps a saved conversation. `delete_saved: true` also deletes the CLI's history for it.
 - **Commands** that change the model, effort, settings, permissions, MCP servers, or authentication are rejected because they would bypass the allowlist and fixed controls.
